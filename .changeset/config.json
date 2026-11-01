@@ -1,6 +1,6 @@
 {
   "$schema": "https://unpkg.com/@changesets/config@4.0.1/schema.json",
-  "changelog": ["@changesets/changelog-github", { "repo": "A-and-Brian/skills-manager" }],
+  "changelog": ["@changesets/changelog-github", { "repo": "Yis-company/skills-manager" }],
   "commit": false,
   "baseBranch": "main",
   "access": "restricted",

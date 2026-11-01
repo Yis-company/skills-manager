@@ -63,7 +63,7 @@
 
 ### macOS
 
-Download the `.dmg` for your Mac from the [latest release](https://github.com/A-and-Brian/skills-manager/releases/latest).
+Download the `.dmg` for your Mac from the [latest release](https://github.com/Yis-company/skills-manager/releases/latest).
 
 Releases aren't notarized by Apple yet, so the first time you open the app macOS says it "is damaged and can't be opened". After dragging it to Applications, run this once:
 
@@ -75,7 +75,7 @@ Updates installed from inside the app don't need this.
 
 ### Windows and Linux
 
-Download the installer for your platform from the [latest release](https://github.com/A-and-Brian/skills-manager/releases/latest): `.exe` or `.msi` for Windows, and `.AppImage`, `.deb`, or `.rpm` for Linux (x64 and arm64).
+Download the installer for your platform from the [latest release](https://github.com/Yis-company/skills-manager/releases/latest): `.exe` or `.msi` for Windows, and `.AppImage`, `.deb`, or `.rpm` for Linux (x64 and arm64).
 
 Every installer ships the CLI inside the app — see [Where the binary lives](#where-the-binary-lives).
 
@@ -97,7 +97,7 @@ The Dashboard offers a one-time setup: pick the agents that should be able to do
 It is also an ordinary published skill, so it can be installed without the app:
 
 ```bash
-npx skills add A-and-Brian/skills-manager
+npx skills add Yis-company/skills-manager
 ```
 
 ## Backup & Multi-Device Sync
@@ -257,11 +257,11 @@ If the fix needs a code change, merge it with a changeset and release the next v
 
 ## Troubleshooting
 
-[Open an issue](https://github.com/A-and-Brian/skills-manager/issues), and attach the bundle from **Settings → Export Logs**.
+[Open an issue](https://github.com/Yis-company/skills-manager/issues), and attach the bundle from **Settings → Export Logs**.
 
 ## Support
 
-Skills Manager is free and open source. If it saves you time, you can support this fork through [GitHub Sponsors](https://github.com/sponsors/A-and-Brian) or [buycoffee.to](https://buycoffee.to/yibtam), once a month or as a one-off. Support goes to the work done here since the fork: new features, fixes and releases. It doesn't go to the original project. To support the original author, see [xingkongliang/skills-manager](https://github.com/xingkongliang/skills-manager).
+Skills Manager is free and open source. If it saves you time, you can support this fork through [GitHub Sponsors](https://github.com/sponsors/Yis-company) or [buycoffee.to](https://buycoffee.to/yibtam), once a month or as a one-off. Support goes to the work done here since the fork: new features, fixes and releases. It doesn't go to the original project. To support the original author, see [xingkongliang/skills-manager](https://github.com/xingkongliang/skills-manager).
 
 ## Credits
 
