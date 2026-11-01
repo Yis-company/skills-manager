@@ -1,0 +1,107 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Skills Manager context plan</title><style>
+:root{color-scheme:light dark;font-family:system-ui,sans-serif;font-size:16px;line-height:1.6;color:var(--foreground,light-dark(#24322c,#e2e9e5))}html,body{margin:0}main{max-width:70ch;margin:auto;padding-block:20px 44px}h1{font-size:clamp(1.65rem,4vw,2.3rem);line-height:1.2;letter-spacing:-.035em;margin:0 0 20px}h2{font-size:1.25rem;margin-top:2rem;border-top:1px solid var(--border,light-dark(#ccd5cf,#36473e));padding-top:1rem}h3{font-size:1rem;margin-top:1.8rem}p,li{overflow-wrap:anywhere}p{margin:1em 0}li{padding-left:.2rem;margin:.6em 0}ul,ol{padding-left:1.4rem}pre{background:var(--code-background,light-dark(#edf2ee,#17231c));border:1px solid var(--border,light-dark(#ccd5cf,#36473e));border-radius:8px;padding:16px;font-size:.85rem;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}code{font-family:var(--font-mono,ui-monospace,monospace)}details{margin:1.8rem 0;padding-block:12px;border-block:1px solid var(--border,light-dark(#ccd5cf,#36473e))}summary{cursor:pointer;font-weight:650}summary:focus-visible{outline:2px solid var(--ring,#388260);outline-offset:4px}@media print{details{display:block}pre{break-inside:avoid}main{max-width:none}}
+</style></head><body><main><h1>Minimal project context for Skills Manager</h1>
+<p>Status: Ready for review. Yi confirmed Linear SKI, the five default triage labels, and AGENTS.md. Implementation awaits approval of this concrete draft.</p>
+<h2>Recommendation</h2>
+<p>Initialize only the missing Matt engineering context: one root instruction entry point and three short references. Keep the existing Linear tracker and domain decisions. Preserve the existing Impeccable initialization on its separate branch.</p>
+<p>Substantive Yi-authored feature work, releases, an active Linear decision map, and the 2026-11-01 Impeccable commit support recurring engineering context. Yi has confirmed the setup choices below; the recommendation is based on development activity, not dependencies.</p>
+<details><summary>Verified evidence</summary>
+<ul>
+<li>Bound checkout: /Users/yitam/Documents/code/ybtam/skills-manager.</li>
+<li>Local main is 54dea85 (2026-09-26), 133 commits behind cached origin/main at 87abe5e (2026-10-24). No remote refresh was performed.</li>
+<li>No .codegraph directory exists. No root AGENTS.md, CLAUDE.md, PRODUCT.md, DESIGN.md or docs/agents directory exists here. Matt setup and triage are installed under .agents/skills.</li>
+<li>pnpm-workspace.yaml only enables an esbuild build; it does not define multiple packages. A single domain context is appropriate.</li>
+<li>Linear team Skills manager (SKI), ID 9b9a4265-8633-4086-b534-3994a6134d7d, already tracks this fork. SKI-18 records Sync decisions, names Yis-company/skills-manager and identifies CONTEXT.md as domain authority: https://linear.app/abrian/issue/SKI-18/find-the-way-to-one-shared-setup-across-hosts-sync</li>
+<li>The Linear label query found ready-for-agent, ready-for-human and five wayfinder labels; needs-triage, needs-info and wontfix were absent.</li>
+<li>CONTEXT.md exists on cached origin/main but not in this old checkout. Preserve that authority rather than creating a competing glossary.</li>
+<li>feature/impeccable-init at 6b22bbc (2026-11-01), based on cached origin/main, already adds PRODUCT.md, .impeccable/config.json with buildPath comp, and live configuration. Its Agents Manager record describes the shared React frontend in Tauri, platform web, host/project/agent scope, protection of local edits, and credential boundaries.</li>
+<li>Impeccable context resolved this bound root and found no product/design record. The other branch is initialized; this checkout is not. Copying its newer claims into this baseline would be misleading.</li>
+<li>Seven unrelated modified files and existing untracked agent-tooling directories were present. Preserve all of them.</li>
+</ul>
+</details>
+<h2>Confirmed decisions and sequence</h2>
+<ul>
+<li>Yi confirmed the existing Linear Skills manager (SKI) team as the engineering tracker.</li>
+<li>Yi confirmed all five default triage labels. Their local mapping is included because triage is installed; this task creates no remote labels.</li>
+<li>Yi chose AGENTS.md. Create only that root instruction file and the three references shown below.</li>
+<li>Domain documentation remains single-context and respects the existing CONTEXT.md authority when present.</li>
+</ul>
+<ol>
+<li>Yi: review the exact four file drafts below through Plannotator. Approval of the concrete draft satisfies the Matt skill&#x27;s draft-confirmation step and the project planning gate.</li>
+<li>Codex: after approval, recheck all four destinations for concurrent changes and confirm the bound checkout. If history or conflicts block work, stop and ask.</li>
+<li>Codex: create exactly the approved four local files, then run the acceptance checks.</li>
+<li>Codex: report local setup completion and the existing Impeccable branch separately. No merge, publication, or tracker mutation is part of this task.</li>
+</ol>
+<p>Review command: plannotator annotate .codex/plans/2026-11-01-project-context/plan.html --gate --json --require-approval --result-file .codex/plans/2026-11-01-project-context/review.json</p>
+<p>If changes are requested, revise both plan files and review again with a fresh result path. Do not implement before approval.</p>
+<details><summary>Proposed file contents</summary>
+<p>These are the exact file contents proposed for approval, incorporating all three confirmed answers.</p>
+<h3>AGENTS.md</h3>
+<pre><code>## Agent skills
+
+### Issue tracker
+
+Use Linear Skills manager (SKI). Read docs/agents/issue-tracker.md before fetching or publishing tickets.
+
+### Triage labels
+
+Read docs/agents/triage-labels.md before triaging or marking work ready.
+
+### Domain docs
+
+Use one domain context. Read docs/agents/domain.md before domain exploration or recording terminology and decisions.</code></pre>
+<h3>docs/agents/issue-tracker.md</h3>
+<pre><code># Issue tracker
+
+Engineering work lives in Linear, in the Skills manager team (SKI), under Side Projects. Team ID: 9b9a4265-8633-4086-b534-3994a6134d7d.
+
+Use the connected Linear tools. Search existing issues first, then read the relevant issue, project and relations. If access is unavailable, report the limitation and keep a draft until access returns.
+
+When a skill says to fetch a ticket, read it in Linear. When it says to publish, create or update the authorized Linear issue in this team and the relevant existing project. Preserve parent relationships and native blocking dependencies. Verify the saved issue and return its link.
+
+GitHub hosts source and pull requests. Preserve the existing engineering tracker. External PRs are not an automatic triage surface.
+
+Wayfinder maps and decision tickets retain their wayfinder labels, without implementation triage labels. Preserve older SID references in existing ticket history.
+
+For Sync decisions, read:
+https://linear.app/abrian/issue/SKI-18/find-the-way-to-one-shared-setup-across-hosts-sync</code></pre>
+<h3>docs/agents/triage-labels.md</h3>
+<pre><code># Triage labels
+
+| Role | Linear label | Meaning |
+| --- | --- | --- |
+| needs-triage | needs-triage | Maintainer needs to evaluate |
+| needs-info | needs-info | Waiting on reporter information |
+| ready-for-agent | ready-for-agent | Fully specified and ready for an agent |
+| ready-for-human | ready-for-human | Requires human implementation or a human-owned decision |
+| wontfix | wontfix | Will not be actioned |
+
+At assessment, only ready-for-agent and ready-for-human existed. The other three labels are unprovisioned. Verify availability before applying labels; report missing labels rather than silently creating or substituting them. This setup does not provision remote labels.
+
+Wayfinder maps and decision tickets retain only their established wayfinder labels.</code></pre>
+<h3>docs/agents/domain.md</h3>
+<pre><code># Domain documentation
+
+Use one domain context for the application and its shared Rust core.
+
+Before domain exploration, read CONTEXT.md when present: it is the established vocabulary authority. Read relevant docs/adr decisions and the linked Linear map or ticket before proposing changes. Follow GLOSSARY.md or GLOSSARY-MAP.md if deliberately introduced later, preserving the existing authority.
+
+When a referenced file is absent, proceed with repository and tracker evidence. Create domain records only when real terms or decisions are resolved. Setup creates no empty glossary, map or ADR.
+
+Use established terms in discussions, issues, tests and proposals. Surface conflicts with recorded decisions. Record resolved terms in the existing domain document; add an ADR only when warranted.</code></pre>
+</details>
+<h2>Deferred and unnecessary</h2>
+<ul>
+<li>Impeccable: preserve the existing initialization branch. No duplicate PRODUCT.md, DESIGN.md, workflow default, live config, hook, skill installation or interview here. Integration of that branch is outside this task.</li>
+<li>Domain scaffolding: preserve CONTEXT.md in newer history; do not backport or duplicate it as boilerplate.</li>
+<li>Tracker changes: no labels, tickets, comments or external publication. Three default labels remain unavailable unless separately provisioned; do not claim full triage readiness.</li>
+<li>Application and Git operations: no source edits, redesign, migration, deployment, credentials, merge, rebase, pull, commit, push or worktrees.</li>
+</ul>
+<h2>Acceptance</h2>
+<p>Codex owns the four approved local files and plan artifacts. Yi has settled the tracker, vocabulary and filename; approval of this draft is the remaining gate.</p>
+<p>Check that every entry-point reference resolves, tracker routing follows the confirmed answer, triage configuration exists because triage is installed, and domain guidance respects CONTEXT.md without fabricating absent files. Recheck destinations before writing. Compare final status and diff with the baseline: existing source and tooling changes must remain untouched. Run whitespace and focused content checks; application tests are unnecessary for documentation-only changes.</p>
+<p>Stop and ask if history or conflicts block work. Completion requires the approved files to exist and pass these checks. Report this checkout and the separate Impeccable branch independently.</p>
+<h2>Required approval</h2>
+<p>The user-supplied AGENTS.md says: “Don&#x27;t implement until the review is approved.”</p>
+<p>.agents/skills/setup-matt-pocock-skills/SKILL.md, Process 3, requires showing the entry-point block and all reference contents: “Let them edit before writing.” The interview is complete; this review confirms the actual drafts.</p>
+<p>Impeccable initialization is deliberately deferred in this bound checkout because it already exists on the separate branch. No new product interview, record or configuration is proposed.</p></main></body></html>
