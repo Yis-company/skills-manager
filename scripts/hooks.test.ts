@@ -123,10 +123,10 @@ test("fixtures ignore inherited hook Git settings and CI", () => {
 
 // These isolated PATH fixtures use POSIX shell executables and symlinks.
 test.skipIf(process.platform === "win32").each([
-  ["missing cargo", "1.99.1", "cargo"],
-  ["missing rustc", "1.99.1", "rustc"],
-  ["outdated Rust", "1.98.0", ""],
-  ["supported Rust", "1.99.1", ""],
+  ["missing cargo", "1.100.1", "cargo"],
+  ["missing rustc", "1.100.1", "rustc"],
+  ["outdated Rust", "1.99.9", ""],
+  ["supported Rust", "1.100.1", ""],
   ["three-digit minor", "1.100.0", ""],
 ])("pre-push checks prerequisites before JS: %s", (_, version, missing) => {
   const f = fixture();
@@ -154,10 +154,10 @@ test.skipIf(process.platform === "win32").each([
     encoding: "utf8",
   });
 
-  const supported = !missing && version !== "1.98.0";
+  const supported = !missing && version !== "1.99.9";
   const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
   expect(result.status).toBe(supported ? 0 : 1);
-  expect(result.stderr).toContain(supported ? "" : missing || "1.99");
+  expect(result.stderr).toContain(supported ? "" : missing || "1.100");
   expect(calls).toEqual(
     supported
       ? [
