@@ -323,7 +323,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const switchHost = useCallback(
-    async (hostId: null | string, allowDuringRemoteUpdate = false): Promise<boolean> => {
+    async function switchHost(
+      hostId: null | string,
+      allowDuringRemoteUpdate = false,
+    ): Promise<boolean> {
       if (updatingRemoteCliHostId !== null && !allowDuringRemoteUpdate) return false;
 
       if (hostId !== getActiveHostId() && !(await confirmWorkspaceLeave())) return false;
@@ -484,15 +487,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [activeHostId, activePreset?.id]);
 
-  useEffect(() => {
-    if (!viewedPreset) return;
+  // Persist the resolved fallback so subsequent reads are stable. Adjusting
+  // state during render (React's documented pattern) avoids a cascading render.
+  if (viewedPreset && viewedPreset.id !== viewedPresetId) {
+    setViewedPresetIdState(viewedPreset.id);
+  }
 
-    if (viewedPreset.id !== viewedPresetId) {
-      // Persist the resolved fallback so subsequent reads are stable.
-      setViewedPresetIdState(viewedPreset.id);
-      storeViewedPresetId(viewedPreset.id);
-    }
-  }, [viewedPreset, viewedPresetId]);
+  useEffect(() => {
+    if (viewedPresetId) storeViewedPresetId(viewedPresetId);
+  }, [viewedPresetId]);
 
   useEffect(() => {
     async function init() {
