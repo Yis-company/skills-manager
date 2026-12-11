@@ -37,7 +37,9 @@ fn log_update_outcome(
         Ok(result) => {
             draft = draft
                 .skill(result.skill.id.clone(), result.skill.name.clone())
-                .detail(if result.content_changed {
+                .detail(if result.skill.update_status == "source_gone" {
+                    format!("{source_label}; source removed")
+                } else if result.content_changed {
                     format!("{source_label}; content changed")
                 } else {
                     format!("{source_label}; unchanged")
@@ -176,6 +178,7 @@ pub fn batch_update_skills_core(
     let mut unchanged = 0usize;
     let mut failed = Vec::new();
     let mut held_back = Vec::new();
+    let mut source_gone = Vec::new();
 
     for skill_id in skill_ids {
         let skill = match store.get_skill_by_id(&skill_id).map_err(AppError::db)? {
@@ -192,6 +195,9 @@ pub fn batch_update_skills_core(
                     update_git_skill_internal(&store, &skill_id, proxy_url.as_deref(), None, None);
                 log_update_outcome(&store, &skill_id, "git", outcome.as_ref());
                 match outcome {
+                    Ok(result) if result.skill.update_status == "source_gone" => {
+                        source_gone.push(skill.name.clone())
+                    }
                     Ok(result) if !result.pending_removals.is_empty() => {
                         // Held back rather than applied: it would have taken
                         // away files the new version does not have, and a
@@ -228,5 +234,6 @@ pub fn batch_update_skills_core(
         unchanged,
         failed,
         held_back,
+        source_gone,
     })
 }

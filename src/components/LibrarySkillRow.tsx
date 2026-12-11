@@ -1,4 +1,4 @@
-import { Loader2, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
+import { Loader2, RotateCcw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canRefreshSkill } from "../lib/librarySkillQuery";
@@ -8,6 +8,7 @@ import { cn } from "../utils";
 import { CardActionMenu } from "./CardActionMenu";
 import { CreatorBadge } from "./CreatorBadge";
 import {
+  librarySkillActions,
   type LibrarySkillItemProps,
   refreshLabel,
   renderDragHandle,
@@ -20,36 +21,38 @@ import { SyncDots } from "./SyncDots";
 import { ToggleSwitch } from "./ToggleSwitch";
 
 /** A skill in the library's list view. */
-export function LibrarySkillRow({
-  skill,
-  displayName,
-  hideCreator,
-  enabledInPreset,
-  hasViewedPreset,
-  viewedPresetName,
-  tools,
-  allTags,
-  isMultiSelect,
-  selected,
-  canDrag,
-  deleting,
-  hasConflict,
-  checking,
-  updating,
-  menuOpen,
-  pendingTool,
-  onToggleSelect,
-  onOpenDetail,
-  onOpenBackup,
-  onMenuSkillChange,
-  onCheckUpdate,
-  onRefresh,
-  onRelinkSource,
-  onDetachSource,
-  onDelete,
-  onTogglePreset,
-  onToggleTarget,
-}: LibrarySkillItemProps) {
+export function LibrarySkillRow(props: LibrarySkillItemProps) {
+  const {
+    skill,
+    displayName,
+    hideCreator,
+    enabledInPreset,
+    hasViewedPreset,
+    viewedPresetName,
+    tools,
+    allTags,
+    isMultiSelect,
+    selected,
+    canDrag,
+    deleting,
+    hasConflict,
+
+    updating,
+    menuOpen,
+    pendingTool,
+    onToggleSelect,
+    onOpenDetail,
+    onOpenBackup,
+    onMenuSkillChange,
+
+    onRefresh,
+    onRelinkSource,
+    onDetachSource,
+
+    onTogglePreset,
+    onToggleTarget,
+  } = props;
+
   const { t } = useTranslation();
   const badge = statusBadge(skill, t);
 
@@ -241,35 +244,7 @@ export function LibrarySkillRow({
                     ? "opacity-100"
                     : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
                 )}
-                actions={[
-                  {
-                    key: "check",
-                    label: t("mySkills.updateActions.check"),
-                    icon: <RefreshCw className={cn("h-3.5 w-3.5", checking && "animate-spin")} />,
-                    disabled: checking,
-                    onSelect: () => onCheckUpdate(skill),
-                  },
-                  ...(canRefreshSkill(skill)
-                    ? [
-                        {
-                          key: "refresh",
-                          label: refreshLabel(skill, t),
-                          icon: (
-                            <RotateCcw className={cn("h-3.5 w-3.5", updating && "animate-spin")} />
-                          ),
-                          disabled: updating,
-                          onSelect: () => onRefresh(skill),
-                        },
-                      ]
-                    : []),
-                  {
-                    key: "delete",
-                    label: t("common.delete"),
-                    icon: <Trash2 className="h-3.5 w-3.5" />,
-                    danger: true,
-                    onSelect: () => onDelete(skill),
-                  },
-                ]}
+                actions={librarySkillActions(props, t)}
               />
               <ToggleSwitch
                 checked={enabledInPreset}

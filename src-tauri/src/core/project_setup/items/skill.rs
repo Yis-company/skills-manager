@@ -2,7 +2,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::{resolved, AgentStep, Reason, Run, Status, Step};
 use crate::commands::projects::{
-    agent_skill_configs, ensure_safe_skill_relative_path, is_copy_project,
+    agent_skill_configs, ensure_safe_skill_relative_path, is_copy_project, project_sync_modes,
 };
 use crate::core::error::AppError;
 use crate::core::project_scanner::AgentSkillConfig;
@@ -239,9 +239,18 @@ pub(super) fn apply_skill(run: &Run, item: &SetupItem) -> Result<Vec<AgentStep>,
         }
     } else {
         let configured = ctx.store.get_setting("sync_mode").map_err(AppError::db)?;
-        let mode = sync_engine::sync_mode_for_tool(&groups[0].0.key, configured.as_deref());
-        for (n, (path, ..)) in slots.iter().enumerate() {
+        let mode_for = project_sync_modes(&ctx.store, configured.as_deref());
+        for (n, (path, _, readers)) in slots.iter().enumerate() {
             if states[n] == Slot::Absent {
+                // A shared folder must work for every reader, including Antigravity.
+                let mode = if readers
+                    .iter()
+                    .any(|key| mode_for(key) == sync_engine::SyncMode::Copy)
+                {
+                    sync_engine::SyncMode::Copy
+                } else {
+                    sync_engine::SyncMode::Symlink
+                };
                 let folder = path.parent().unwrap_or(root);
                 if let Err(error) = project_deploy::deploy_skill(&source, folder, &dir_name, mode) {
                     errors[n] = Some(format!("{error:#}"));

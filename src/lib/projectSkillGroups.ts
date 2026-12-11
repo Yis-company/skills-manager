@@ -1,3 +1,4 @@
+import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 import { isString } from "../utils";
 import { matchesTagFilter } from "./tagFilter";
 import type { ProjectSkill } from "./tauri";
@@ -157,12 +158,10 @@ export interface ProjectSkillFilter {
 
 /** Search by name or description, then the tag pills, then enabled on any agent or none. */
 export function filterProjectSkillGroups(groups: ProjectSkillGroup[], filter: ProjectSkillFilter) {
-  const search = filter.search.toLowerCase();
+  const search = normalizeSkillSearch(filter.search);
 
   return groups.filter((skill) => {
-    const matchesSearch =
-      skill.name.toLowerCase().includes(search) ||
-      (skill.description || "").toLowerCase().includes(search);
+    const matchesSearch = skillSearchMatches(search, [skill.name, skill.description]);
 
     if (!matchesSearch) return false;
 

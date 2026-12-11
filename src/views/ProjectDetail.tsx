@@ -5,6 +5,7 @@ import {
   Circle,
   CircleSlash,
   Download,
+  FolderOpen,
   GitBranch,
   Layers,
   LayoutGrid,
@@ -46,6 +47,8 @@ import { useLastUsedExportAgents } from "../hooks/useLastUsedExportAgents";
 import { useMultiSelect } from "../hooks/useMultiSelect";
 import { useProjectAgentTargets } from "../hooks/useProjectAgentTargets";
 import { useProjectSkills } from "../hooks/useProjectSkills";
+import { useRevealProjectFolder } from "../hooks/useRevealProjectFolder";
+import { useSkillViewMode } from "../hooks/useSkillViewMode";
 import {
   projectSkillsQueryOptions,
   projectsQueryOptions,
@@ -80,6 +83,7 @@ export function ProjectDetail() {
   const { id } = useParams({ from: "/project/$id" });
   const navigate = useNavigate();
   const { t } = useTranslation();
+  const folder = useRevealProjectFolder();
 
   const {
     projects,
@@ -149,7 +153,7 @@ export function ProjectDetail() {
       mountedRef.current = false;
     };
   }, []);
-  const [viewMode, setViewMode] = useState<"grid" | "list" | "matrix">("matrix");
+  const [viewMode, setViewMode] = useSkillViewMode();
   const [filterMode, setFilterMode] = useState<"all" | "disabled" | "enabled">("all");
   const [search, setSearch] = useState("");
   const [tagFilters, setTagFilters] = useState<Set<string>>(new Set());
@@ -1169,6 +1173,17 @@ export function ProjectDetail() {
                 </div>
 
                 <div className="app-segmented app-toolbar-segmented shrink-0">
+                  {!activeHostId && (
+                    <button
+                      type="button"
+                      className="rounded-md p-2 text-muted hover:bg-surface-hover"
+                      title={folder.label}
+                      aria-label={folder.label}
+                      onClick={() => void folder.reveal(project.id)}
+                    >
+                      <FolderOpen className="h-4 w-4" />
+                    </button>
+                  )}
                   <button
                     disabled={batchSelectionLocked}
                     onClick={loadSkills}

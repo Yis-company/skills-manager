@@ -1,10 +1,12 @@
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { relativeLinkPath } from "../lib/relativeLink";
 import { cn } from "../utils";
 
 interface SkillMarkdownProps {
   content: string;
+  onRelativeLink?: (path: string) => void;
   className?: string;
 }
 
@@ -34,7 +36,7 @@ function stripMarkdownFrontmatter(content: string) {
   return rest.slice(closing.index + closing[0].length).trimStart();
 }
 
-export function SkillMarkdown({ content, className }: SkillMarkdownProps) {
+export function SkillMarkdown({ content, className, onRelativeLink }: SkillMarkdownProps) {
   const markdown = stripMarkdownFrontmatter(content);
 
   return (
@@ -85,6 +87,14 @@ export function SkillMarkdown({ content, className }: SkillMarkdownProps) {
                   className,
                 )}
                 href={safeHref}
+                onClick={(event) => {
+                  const path = relativeLinkPath(safeHref);
+
+                  if (path && onRelativeLink) {
+                    event.preventDefault();
+                    onRelativeLink(path);
+                  }
+                }}
                 target="_blank"
                 rel="noreferrer"
                 {...props}

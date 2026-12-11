@@ -369,7 +369,9 @@ export function MarketTab({ market, sourceOverflow, installedSourceRefs, hostId 
                         <div className="flex shrink-0 items-center gap-1">
                           <button
                             onClick={() =>
-                              openUrl(`https://skills.sh/${skill.source}/${skill.skill_id}`)
+                              openUrl(
+                                `https://skills.sh/${skill.source.includes("/") ? "" : "site/"}${skill.source}/${skill.skill_id}`,
+                              )
                             }
                             className="rounded-[5px] p-1 text-muted transition-colors hover:bg-surface-hover hover:text-secondary"
                             title={t("install.viewOnWeb")}

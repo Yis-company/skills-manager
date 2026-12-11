@@ -28,7 +28,7 @@ export function useTheme() {
 
     if (stored === "light" || stored === "dark" || stored === "system") return stored;
 
-    return "dark";
+    return "system";
   });
 
   const resolvedTheme: ResolvedTheme = theme === "system" ? getSystemTheme() : theme;

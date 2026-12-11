@@ -1,3 +1,4 @@
+import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 import {
   creatorKey,
   creatorLabel,
@@ -6,6 +7,7 @@ import {
   skillCreator,
   type SkillCreator,
 } from "./skillCreator";
+import { buildSourceGroups, getSkillSourceInfo, sourceCandidates } from "./skillSource";
 import { UNTAGGED_FILTER } from "./skillTags";
 import { matchesTagFilter } from "./tagFilter";
 import type { ManagedSkill } from "./tauri";
@@ -15,7 +17,7 @@ import type { ManagedSkill } from "./tauri";
  * component so it can be unit-tested against plain skill records.
  */
 
-export type LibraryGroupBy = "agent" | "creator" | "none" | "source" | "tag";
+export type LibraryGroupBy = "agent" | "creator" | "none" | "repository" | "source" | "tag";
 
 export type LibrarySortBy = "added" | "name" | "update_status" | "updated";
 
@@ -25,6 +27,7 @@ export const LIBRARY_GROUP_BY_OPTIONS: readonly LibraryGroupBy[] = [
   "none",
   "tag",
   "source",
+  "repository",
   "agent",
   "creator",
 ];
@@ -53,6 +56,7 @@ export interface LibraryQuery {
   /** Already lower-cased search text; empty string matches everything. */
   search: string;
   sources: ReadonlySet<string>;
+  repositories?: ReadonlySet<string>;
   /** Tag names, or UNTAGGED_FILTER. */
   tags: ReadonlySet<string>;
   /** Agent keys, or NOT_DEPLOYED. */
@@ -70,6 +74,7 @@ export interface SkillGroup {
   /** Raw group value (tag name, source_type, agent key, creator key, or a sentinel). */
   key: string;
   skills: ManagedSkill[];
+  label?: null | string;
 }
 
 /** Which update pill a skill answers to. `null` means none (unknown / checking). */
@@ -80,6 +85,7 @@ export function updateFilterOf(skill: ManagedSkill): LibraryUpdateFilter | null 
     case "update_available":
       return "update_available";
     case "error":
+    case "source_gone":
     case "source_missing":
       return "error";
   }
@@ -129,6 +135,8 @@ export function filterLibrarySkills(
   q: LibraryQuery,
   displayNameOf: (skill: ManagedSkill) => string,
 ): ManagedSkill[] {
+  const needle = normalizeSkillSearch(q.search);
+
   return skills.filter((skill) => {
     if (q.search) {
       const haystack = [
@@ -138,8 +146,10 @@ export function filterLibrarySkills(
         creatorLabel(skillCreator(skill)),
       ];
 
-      if (!haystack.some((text) => text.toLowerCase().includes(q.search))) return false;
+      if (!skillSearchMatches(needle, haystack)) return false;
     }
+
+    if (q.repositories?.size && !q.repositories.has(getSkillSourceInfo(skill).key)) return false;
 
     if (q.sources.size > 0 && !q.sources.has(skill.source_type)) return false;
 
@@ -167,6 +177,7 @@ export function filterLibrarySkills(
 
 export interface LibraryFilterCounts {
   sources: Map<string, number>;
+  repositories: ReturnType<typeof sourceCandidates>;
   /** Tag names, plus the untagged sentinel. */
   tags: Map<string, number>;
   /** Agent keys, plus NOT_DEPLOYED. */
@@ -201,6 +212,9 @@ export function libraryFilterCounts(
   };
 
   return {
+    repositories: sourceCandidates(
+      filterLibrarySkills(skills, { ...q, repositories: undefined }, displayNameOf),
+    ),
     sources: tally({ sources: new Set() }, (skill) => [skill.source_type]),
     tags: tally({ tags: new Set() }, (skill) =>
       skill.tags.length > 0 ? skill.tags : [UNTAGGED_FILTER],
@@ -216,6 +230,7 @@ const UPDATE_STATUS_RANK = new Map(
     update_available: 0,
     error: 1,
     source_missing: 1,
+    source_gone: 1,
     checking: 2,
     unknown: 3,
     up_to_date: 4,
@@ -280,6 +295,8 @@ export function groupLibrarySkills(
   skills: readonly ManagedSkill[],
   groupBy: LibraryGroupBy,
 ): SkillGroup[] {
+  if (groupBy === "repository") return buildSourceGroups([...skills]);
+
   if (groupBy === "none") return [{ key: "", skills: [...skills] }];
 
   const keysOf = (skill: ManagedSkill): string[] => {

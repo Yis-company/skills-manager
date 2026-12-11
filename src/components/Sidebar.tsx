@@ -40,6 +40,7 @@ import { useOperations } from "../context/OperationsContext";
 import { useWorkspaceChanges } from "../context/WorkspaceChangesContext";
 import { type PresetsData, queryKeys } from "../lib/appQueries";
 import { isLibraryOperation, operationCounts, operationProjectMatches } from "../lib/operations";
+import { IS_MACOS } from "../lib/platform";
 import { getPresetIconOption } from "../lib/presetIcons";
 import { applyStoredOrder } from "../lib/storedOrder";
 import * as api from "../lib/tauri";
@@ -312,8 +313,9 @@ export function Sidebar() {
   };
 
   const handleCreatePreset = async (name: string, description?: string, icon?: string) => {
-    await api.createPreset(name, description, icon);
+    const created = await api.createPreset(name, description, icon);
     await Promise.all([refreshPresets(), refreshManagedSkills()]);
+    setViewedPresetId(created.id);
 
     if (isSettingsPath(location.pathname)) {
       navigate({ to: "/my-skills" });
@@ -535,7 +537,7 @@ export function Sidebar() {
     <>
       <div className="relative z-10 flex h-full w-[220px] flex-shrink-0 select-none flex-col border-r border-border-subtle bg-bg-secondary">
         {/* Traffic-light safe zone */}
-        <div className="h-[38px] shrink-0" />
+        <div className={IS_MACOS ? "h-[38px] shrink-0" : "h-3 shrink-0"} />
         {/* App logo — sits below macOS window controls */}
         <div className="flex shrink-0 items-center gap-3 px-3 pb-2.5">
           <img src="/icons/32x32.png" alt="logo" className="h-[24px] w-[24px] shrink-0" />

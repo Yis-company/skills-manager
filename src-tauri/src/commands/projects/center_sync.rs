@@ -11,14 +11,14 @@ use super::agents_model::{
     resolve_agent_skills_roots, vendored_variant,
 };
 use super::fs_safety::{ensure_dir_within_root, ensure_safe_skill_relative_path};
+use super::planning::project_sync_mode;
 use crate::core::project_deploy;
 use crate::core::project_scanner::VENDORED_SKILLS_DIR;
 use crate::core::project_skill_match::{
     classify_sync_status, find_best_center_match, slugify_skill_dir_name,
-    source_ref_matches_skill_path,
 };
 use crate::core::skill_store::SkillRecord;
-use crate::core::{error::AppError, host::HostCtx, installer, project_scanner, sync_engine};
+use crate::core::{error::AppError, host::HostCtx, project_scanner, sync_engine};
 
 #[tauri::command]
 pub async fn import_project_skill_to_center(
@@ -40,95 +40,16 @@ pub fn import_project_skill_to_center_core(
     skill_relative_path: String,
     agent: String,
 ) -> Result<(), AppError> {
-    let _repository = crate::core::repo_lock::RepoLock::acquire_foreground("import project skill")
-        .map_err(AppError::io)?;
-    let store = ctx.store.clone();
-    ensure_safe_skill_relative_path(&skill_relative_path)?;
-
-    let record = store
-        .get_project_by_id(&project_id)
-        .map_err(AppError::db)?
-        .ok_or_else(|| AppError::not_found("Workspace not found"))?;
-
-    let configs = agent_skill_configs(&store);
-    let skills = read_workspace_skills(&record, &configs);
-    let skill = skills
-        .iter()
-        .find(|s| s.relative_path == skill_relative_path && s.agent == agent)
-        .ok_or_else(|| AppError::not_found("Skill not found in workspace"))?;
-    // A link to a vendored copy imports the vendored copy, and binds to it.
-    let skill = vendored_variant(&record, &skills, skill).unwrap_or(skill);
-
-    let source_path = PathBuf::from(&skill.path);
-    let all_managed = store.get_all_skills().unwrap_or_default();
-    // Use the same matching logic as the UI (find_best_center_match) to
-    // stay consistent with sync-status display. After updating, bind
-    // source_ref so future imports match by exact path.
-    if let Some(existing) = find_best_center_match(skill, &all_managed) {
-        let result = installer::install_from_local_to_destination(
-            &source_path,
-            Some(&existing.name),
-            Path::new(&existing.central_path),
-        )
-        .map_err(AppError::io)?;
-        store
-            .update_skill_after_install(
-                &existing.id,
-                &existing.name,
-                result.description.as_deref(),
-                existing.source_revision.as_deref(),
-                existing.remote_revision.as_deref(),
-                Some(&result.content_hash),
-                "local_only",
-            )
-            .map_err(AppError::db)?;
-        // Only update source_ref when the match was already by source_ref
-        // path (not by hash or name). This avoids permanently rebinding
-        // unrelated center skills that merely share a name or content.
-        let already_matched_by_ref = source_ref_matches_skill_path(
-            &skill.path,
-            std::fs::canonicalize(&skill.path).ok().as_ref(),
-            existing,
-        );
-        if existing.source_type == "local" && already_matched_by_ref {
-            store
-                .update_skill_source_ref(&existing.id, &skill.path)
-                .map_err(AppError::db)?;
-        }
-        return Ok(());
-    }
-
-    let result =
-        installer::install_from_local(&source_path, Some(&skill.name)).map_err(AppError::io)?;
-
-    let now = chrono::Utc::now().timestamp_millis();
-    let id = uuid::Uuid::new_v4().to_string();
-
-    let skill_record = SkillRecord {
-        id: id.clone(),
-        name: result.name.clone(),
-        description: result.description.clone(),
-        source_type: "local".to_string(),
-        source_ref: Some(skill.path.clone()),
-        source_ref_resolved: None,
-        source_subpath: None,
-        source_branch: None,
-        source_revision: None,
-        remote_revision: None,
-        central_path: result.central_path.to_string_lossy().to_string(),
-        content_hash: Some(result.content_hash.clone()),
-        enabled: true,
-        created_at: now,
-        updated_at: now,
-        status: "ok".to_string(),
-        update_status: "local_only".to_string(),
-        last_checked_at: Some(now),
-        last_check_error: None,
-    };
-
-    store.insert_skill(&skill_record).map_err(AppError::db)?;
-
-    Ok(())
+    // The app confirms replacement before invoking this command. Resolve the
+    // exact source and destination under the same lock as the CLI.
+    super::planning::import_project_skill_to_center_internal(
+        &ctx.store,
+        project_id,
+        skill_relative_path,
+        agent,
+        true,
+    )
+    .map(|_| ())
 }
 
 #[tauri::command]
@@ -177,9 +98,11 @@ pub fn export_skill_to_project_core(
         .map_err(AppError::db)?
         .ok_or_else(|| AppError::not_found("Skill not found"))?;
 
+    super::planning::ensure_workspace_path_exists(&project)?;
     let source = PathBuf::from(&skill.central_path);
     let dir_name = sync_engine::target_dir_name(&source, &skill.name);
     ensure_safe_skill_relative_path(&dir_name)?;
+    let agents = agents.map(|keys| super::agents_model::current_group_keys(&store, &keys));
     let agent_keys = export_agent_keys(&store, &project, agents)?;
 
     if is_copy_project(&project) {
@@ -238,7 +161,7 @@ pub fn export_skill_to_project_core(
         if !written.insert(skills_root.join(&dir_name)) {
             continue;
         }
-        let mode = sync_engine::sync_mode_for_tool(agent_key, configured_mode.as_deref());
+        let mode = project_sync_mode(&store, agent_key, configured_mode.as_deref());
         project_deploy::deploy_skill(&source, &skills_root, &dir_name, mode)
             .map_err(AppError::io)?;
     }
@@ -344,7 +267,7 @@ fn update_project_skill_from_center_unlocked(
     let mode = if is_copy_project(&record) {
         sync_engine::SyncMode::Copy
     } else {
-        sync_engine::sync_mode_for_tool(&agent, configured_mode.as_deref())
+        project_sync_mode(&store, &agent, configured_mode.as_deref())
     };
     // UserConfirmed: this intentionally replaces an existing project copy
     // the user chose to update, and project deployments never create
@@ -718,7 +641,7 @@ pub(crate) fn verify_captured_project_update(
     let mode = if is_copy_project(&project) {
         sync_engine::SyncMode::Copy
     } else {
-        sync_engine::sync_mode_for_tool(&update.agent, update.sync_mode.as_deref())
+        project_sync_mode(&ctx.store, &update.agent, update.sync_mode.as_deref())
     };
     if actual != update.physical_target
         && !(matches!(mode, sync_engine::SyncMode::Symlink) && actual == update.source)

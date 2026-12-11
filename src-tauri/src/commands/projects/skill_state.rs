@@ -173,7 +173,7 @@ fn delete_skill_copy(
 }
 
 /// A hand-picked agent set outlives none of the skill's copies.
-fn clear_override_without_copies(
+pub(super) fn clear_override_without_copies(
     store: &SkillStore,
     record: &ProjectRecord,
     relative_path: &str,

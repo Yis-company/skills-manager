@@ -97,6 +97,10 @@ export function InstallSkills() {
     for (const skill of managedSkills) {
       if (skill.source_type === "skillssh" && skill.source_ref) {
         set.add(skill.source_ref);
+      } else if (skill.source_type === "well-known" && skill.source_ref) {
+        const site = skill.source_ref.match(/\/site\/([^/]+)\/([^/?#]+)\/?$/);
+
+        if (site) set.add(`${site[1]}/${site[2]}`);
       }
     }
 

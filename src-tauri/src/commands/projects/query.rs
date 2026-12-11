@@ -28,12 +28,17 @@ pub fn get_project_agent_targets_core(
     ctx: &HostCtx,
     project_id: String,
 ) -> Result<Vec<ProjectAgentTargetDto>, AppError> {
-    let store = ctx.store.clone();
+    get_project_agent_targets_internal(&ctx.store, project_id)
+}
+pub fn get_project_agent_targets_internal(
+    store: &crate::core::skill_store::SkillStore,
+    project_id: String,
+) -> Result<Vec<ProjectAgentTargetDto>, AppError> {
     let record = store
         .get_project_by_id(&project_id)
         .map_err(AppError::db)?
         .ok_or_else(|| AppError::not_found("Workspace not found"))?;
-    Ok(project_agent_targets_for_record(&store, &record))
+    Ok(project_agent_targets_for_record(store, &record))
 }
 
 #[tauri::command]
@@ -49,13 +54,18 @@ pub fn get_project_skills_core(
     ctx: &HostCtx,
     project_id: String,
 ) -> Result<Vec<project_scanner::ProjectSkillInfo>, AppError> {
-    let store = ctx.store.clone();
+    get_project_skills_internal(&ctx.store, project_id)
+}
+pub fn get_project_skills_internal(
+    store: &crate::core::skill_store::SkillStore,
+    project_id: String,
+) -> Result<Vec<project_scanner::ProjectSkillInfo>, AppError> {
     let record = store
         .get_project_by_id(&project_id)
         .map_err(AppError::db)?
         .ok_or_else(|| AppError::not_found("Workspace not found"))?;
 
-    let configs = agent_skill_configs(&store);
+    let configs = agent_skill_configs(store);
     let mut skills = read_workspace_skills(&record, &configs);
 
     let all_managed = store.get_all_skills().unwrap_or_default();

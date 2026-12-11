@@ -19,10 +19,12 @@
     ".continue/**",
     ".cursor/**",
     ".gemini/**",
+    ".hermes/skills/**",
     ".opencode/**",
     ".pi/**",
     ".roo/**",
     ".serena/**",
+    ".trae/skills/**",
     ".windsurf/**",
     "tools/oxlint/anti-slop/**"
   ]

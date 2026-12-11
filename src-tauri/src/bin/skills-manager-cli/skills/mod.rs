@@ -20,7 +20,7 @@ use crate::skills::update::{run_check, run_update};
 mod adopt;
 mod create;
 pub(crate) mod deploy;
-mod install;
+pub(crate) mod install;
 pub(crate) mod list;
 mod tags;
 mod update;
@@ -117,6 +117,7 @@ pub(crate) fn run_skills(
         SkillsCommand::Update { reference, all } => {
             let reports = run_update(store, reference.as_deref(), all)?;
             print_json(&reports, json);
+            update::update_outcome(&reports)?;
         }
         SkillsCommand::Check {
             reference,

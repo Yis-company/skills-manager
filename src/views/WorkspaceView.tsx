@@ -45,10 +45,12 @@ import { SkillMatrix } from "../components/SkillMatrix";
 import { useApp } from "../context/AppContext";
 import { useMultiSelect } from "../hooks/useMultiSelect";
 import { usePresetSwitch } from "../hooks/usePresetSwitch";
+import { useSkillViewMode } from "../hooks/useSkillViewMode";
 import { managedSkillsQueryOptions, refreshQuery, toolsQueryOptions } from "../lib/appQueries";
 import { getErrorMessage } from "../lib/error";
 import { invokeHost } from "../lib/hostCall";
 import { copyCreator, type SkillCreator } from "../lib/skillCreator";
+import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
 import {
   getTagActiveColor,
   getTagColor,
@@ -300,7 +302,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
 
   const queryClient = useQueryClient();
 
-  const [viewMode, setViewMode] = useState<"grid" | "list" | "matrix">("matrix");
+  const [viewMode, setViewMode] = useSkillViewMode();
   const [search, setSearch] = useState("");
   const [tagFilters, setTagFilters] = useState<Set<string>>(new Set());
   const [addDialogOpen, setAddDialogOpen] = useState(false);
@@ -566,18 +568,11 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   }
 
   const visibleLocalSkills = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = normalizeSkillSearch(search);
 
     return localSkills
       .filter((skill) => {
-        if (q) {
-          const matchesQuery =
-            skill.name.toLowerCase().includes(q) ||
-            skill.dir_name.toLowerCase().includes(q) ||
-            (skill.description || "").toLowerCase().includes(q);
-
-          if (!matchesQuery) return false;
-        }
+        if (!skillSearchMatches(q, [skill.name, skill.dir_name, skill.description])) return false;
 
         if (!matchesTagFilter(skill.tags, tagFilters)) return false;
 

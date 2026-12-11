@@ -43,7 +43,7 @@ jobs:
       # cargo test needs no frontend build: tauri's generate_context only
       # reads the config, and beforeBuildCommand applies to `tauri build`.
       - name: Run tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       # vctip.exe (VC++ telemetry) lingers after cl.exe and locks files in
       # target/, which intermittently breaks the post-job cache save and
@@ -54,12 +54,6 @@ jobs:
         continue-on-error: true
         run: taskkill /f /im vctip.exe
 
-  # Linux is otherwise only compiled by the release workflow (tag push), so a
-  # Linux-only compile break — e.g. the keyring secret-service backend with
-  # its vendored libdbus build — would surface at release time. A clippy run
-  # here catches it on every push instead. Tests still run on macOS/Windows
-  # above; this job only needs to prove the Linux target compiles. It also
-  # runs the formatting gate, which is the same on every platform.
   linux-check:
     runs-on: ubuntu-22.04
     name: Rust check (Linux)
@@ -94,4 +88,7 @@ jobs:
       # Clippy compiles everything cargo check does, so it replaces that step.
       # --all-targets also lints tests and the CLI binary.
       - name: Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Linux tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml

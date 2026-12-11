@@ -3,6 +3,7 @@ use super::*;
 use crate::core::{
     central_repo, installer,
     skill_install::{store_installed_skill_unlocked, InstallSourceMetadata},
+    well_known,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -282,7 +283,7 @@ pub(super) fn execute(
                     existing: None,
                     destination: None,
                 };
-                capture_destination(&mut prepared)?;
+                capture_destination(&ctx.store, &mut prepared)?;
                 let mut state = ctx.operations.0.lock().unwrap();
                 let record = state
                     .records
@@ -292,65 +293,60 @@ pub(super) fn execute(
                 return Ok(prepared_result(record, index, prepared));
             }
             InstallSource::Marketplace { source, skill_id } => {
-                let url = format!("https://github.com/{source}.git");
-                let cancel = ctx.cancel.register(id);
-                if ctx.operations.cancel_requested(id) {
-                    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
-                let result = crate::core::git_fetcher::try_clone_repo_ref_scoped(
-                    &url,
-                    None,
-                    None,
-                    Some(&cancel),
-                    ctx.store.proxy_url().as_deref(),
-                    None,
-                )
-                .map_err(AppError::classify_git_error);
-                ctx.cancel.remove(id);
-                let temp = result?;
-                remember_staging(ctx, id, index, temp.clone());
-                let dir =
-                    crate::core::skill_install::resolve_skill_dir(&temp, None, Some(skill_id))?;
-                let revision =
-                    crate::core::git_fetcher::get_head_revision(&temp).map_err(AppError::git)?;
-                let source_ref = format!("{source}/{skill_id}");
-                let existing = ctx
-                    .store
-                    .get_skill_by_source_ref("skillssh", &source_ref)
-                    .map_err(AppError::db)?;
-                let evidence = if let Some(existing) = &existing {
-                    let actual =
-                        installer::hash_local_source(std::path::Path::new(&existing.central_path))
-                            .map_err(AppError::io)?;
-                    if existing.content_hash.as_deref() != Some(actual.as_str()) {
-                        return Ok(Phase::NeedsReview);
-                    }
-                    Some((existing.id.clone(), existing.central_path.clone(), actual))
+                let (dir, metadata) = if !source.contains('/') {
+                    let url = format!("https://skills.sh/site/{source}/{skill_id}");
+                    let downloaded =
+                        well_known::download_site_skill(&url, ctx.store.proxy_url().as_deref())
+                            .map_err(AppError::network)?;
+                    remember_staging(ctx, id, index, downloaded.temp_dir);
+                    (
+                        downloaded.skill_dir,
+                        InstallSourceMetadata::website(
+                            url,
+                            downloaded.resolved_url,
+                            downloaded.revision,
+                        ),
+                    )
                 } else {
-                    None
+                    let url = format!("https://github.com/{source}.git");
+                    let cancel = ctx.cancel.register(id);
+                    if ctx.operations.cancel_requested(id) {
+                        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    let result = crate::core::git_fetcher::try_clone_repo_ref_scoped(
+                        &url,
+                        None,
+                        None,
+                        Some(&cancel),
+                        ctx.store.proxy_url().as_deref(),
+                        None,
+                    )
+                    .map_err(AppError::classify_git_error);
+                    ctx.cancel.remove(id);
+                    let temp = result?;
+                    remember_staging(ctx, id, index, temp.clone());
+                    let dir =
+                        crate::core::skill_install::resolve_skill_dir(&temp, None, Some(skill_id))?;
+                    let revision = crate::core::git_fetcher::get_head_revision(&temp)
+                        .map_err(AppError::git)?;
+                    let source_ref = format!("{source}/{skill_id}");
+                    let metadata = InstallSourceMetadata {
+                        source_type: "skillssh".into(),
+                        source_ref: Some(source_ref),
+                        source_ref_resolved: Some(url),
+                        source_subpath: crate::core::git_fetcher::relative_subpath(&temp, &dir),
+                        source_branch: None,
+                        source_revision: Some(revision.clone()),
+                        remote_revision: Some(revision),
+                        update_status: "up_to_date".into(),
+                    };
+                    (dir, metadata)
                 };
-                let content = installer::hash_local_source(&dir).map_err(AppError::io)?;
-                let metadata = InstallSourceMetadata {
-                    source_type: "skillssh".into(),
-                    source_ref: Some(source_ref),
-                    source_ref_resolved: Some(url),
-                    source_subpath: crate::core::git_fetcher::relative_subpath(&temp, &dir),
-                    source_branch: None,
-                    source_revision: Some(revision.clone()),
-                    remote_revision: Some(revision),
-                    update_status: "up_to_date".into(),
+                let Some(mut prepared) = prepare_download(&ctx.store, dir, skill_id, metadata)?
+                else {
+                    return Ok(Phase::NeedsReview);
                 };
-                let mut prepared = Prepared {
-                    path: dir,
-                    name: existing.map(|s| s.name).unwrap_or_else(|| skill_id.clone()),
-                    source_identity: None,
-                    source_content: content.clone(),
-                    content,
-                    metadata,
-                    existing: evidence,
-                    destination: None,
-                };
-                capture_destination(&mut prepared)?;
+                capture_destination(&ctx.store, &mut prepared)?;
                 let mut state = ctx.operations.0.lock().unwrap();
                 let record = state
                     .records
@@ -367,46 +363,50 @@ pub(super) fn execute(
                 )?;
                 let temp = std::path::Path::new(&preview.temp_dir);
                 remember_staging(ctx, id, index, temp.to_path_buf());
-                let parsed = crate::core::git_fetcher::parse_git_source(url);
-                let root = crate::core::skill_install::resolve_skill_dir(
-                    temp,
-                    parsed.subpath.as_deref(),
-                    None,
-                )?;
-                let revision =
-                    crate::core::git_fetcher::get_head_revision(temp).map_err(AppError::git)?;
-                let mut entries = vec![];
-                for skill in &preview.skills {
-                    let dir = crate::commands::skills::collect_git_skill_dirs(&root)
-                        .into_iter()
-                        .find(|dir| {
-                            crate::commands::skills::skill_rel_key(&root, dir) == skill.rel_path
-                        })
-                        .unwrap();
-                    let content = installer::hash_local_source(&dir).map_err(AppError::io)?;
+                let (root, metadata) = if let Some(metadata) = preview.site_metadata {
+                    let root = well_known::skill_dir_from_temp(temp).map_err(AppError::io)?;
+                    (root, metadata)
+                } else {
+                    let parsed = crate::core::git_fetcher::parse_git_source(url);
+                    let root = crate::core::skill_install::resolve_skill_dir(
+                        temp,
+                        parsed.subpath.as_deref(),
+                        None,
+                    )?;
+                    let revision =
+                        crate::core::git_fetcher::get_head_revision(temp).map_err(AppError::git)?;
                     let metadata = InstallSourceMetadata {
                         source_type: "git".into(),
                         source_ref: Some(url.clone()),
                         source_ref_resolved: Some(parsed.clone_url.clone()),
-                        source_subpath: crate::core::git_fetcher::relative_subpath(temp, &dir),
+                        source_subpath: None,
                         source_branch: parsed.branch.clone(),
                         source_revision: Some(revision.clone()),
                         remote_revision: Some(revision.clone()),
                         update_status: "up_to_date".into(),
                     };
-                    entries.push((
-                        skill.clone(),
-                        Prepared {
-                            path: dir,
-                            name: skill.name.clone(),
-                            content: content.clone(),
-                            source_identity: None,
-                            source_content: content,
-                            metadata,
-                            existing: None,
-                            destination: None,
-                        },
-                    ));
+                    (root, metadata)
+                };
+                let mut dirs: std::collections::HashMap<_, _> =
+                    crate::commands::skills::collect_git_skill_dirs(&root)
+                        .into_iter()
+                        .map(|dir| (crate::commands::skills::skill_rel_key(&root, &dir), dir))
+                        .collect();
+                let mut entries = vec![];
+                for skill in &preview.skills {
+                    let Some(dir) = dirs.remove(&skill.rel_path) else {
+                        return Ok(Phase::NeedsReview);
+                    };
+                    let mut metadata = metadata.clone();
+                    if metadata.source_type == "git" {
+                        metadata.source_subpath =
+                            crate::core::git_fetcher::relative_subpath(temp, &dir);
+                    }
+                    let Some(prepared) = prepare_download(&ctx.store, dir, &skill.name, metadata)?
+                    else {
+                        return Ok(Phase::NeedsReview);
+                    };
+                    entries.push((skill.clone(), prepared));
                 }
                 let mut state = ctx.operations.0.lock().unwrap();
                 let record = state
@@ -419,7 +419,7 @@ pub(super) fn execute(
                     for (entry, prepared) in &mut entries {
                         entry.name = name.clone();
                         prepared.name = name.clone();
-                        capture_destination(prepared)?;
+                        capture_destination(&ctx.store, prepared)?;
                     }
                 }
                 record.installs[index].preview = entries;
@@ -474,6 +474,19 @@ pub(super) fn execute(
             || current.content_hash.as_deref() != Some(content.as_str())
             || !destination.exists()
             || installer::hash_local_source(destination).map_err(AppError::io)? != *content
+        {
+            return Ok(Phase::NeedsReview);
+        }
+    } else if matches!(
+        prepared.metadata.source_type.as_str(),
+        "skillssh" | "well-known"
+    ) {
+        if destination.exists()
+            || ctx
+                .store
+                .get_skill_by_central_path(&destination.to_string_lossy())
+                .map_err(AppError::db)?
+                .is_some()
         {
             return Ok(Phase::NeedsReview);
         }
@@ -752,7 +765,7 @@ pub(super) fn confirm(
                 .ok_or_else(|| AppError::invalid_input("Invalid skill name"))?;
             if prepared.name != name || prepared.destination.is_none() {
                 prepared.name = name;
-                capture_destination(&mut prepared)?;
+                capture_destination(&ctx.store, &mut prepared)?;
             }
             confirmed.push((index, item.rel_path, prepared));
         }
@@ -820,7 +833,7 @@ pub(super) fn confirm(
         let mut prepared = prepared.clone();
         prepared.name = crate::core::skill_metadata::sanitize_skill_name(&item.name)
             .ok_or_else(|| AppError::invalid_input("Invalid skill name"))?;
-        capture_destination(&mut prepared)?;
+        capture_destination(&ctx.store, &mut prepared)?;
         installs.push(InstallWork {
             source: work.source.clone(),
             selected: None,
@@ -879,10 +892,14 @@ pub(super) fn sanitize(source: &mut InstallSource) -> Result<(), AppError> {
                 .map_err(|_| AppError::invalid_input("Use an HTTPS or SSH Git URL"))?;
         }
         InstallSource::Marketplace { source, skill_id }
-            if source.split('/').count() != 2
+            if (source.split('/').count() != 2
+                && !well_known::is_site_ref(&format!(
+                    "https://skills.sh/site/{source}/{skill_id}"
+                )))
+                || !crate::core::skill_metadata::is_portable_dir_name(skill_id)
                 || !source
                     .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "-_/ .".contains(c) && c != ' ')
+                    .all(|c| c.is_ascii_alphanumeric() || "-_/.".contains(c))
                 || crate::core::skill_metadata::sanitize_skill_name(skill_id).as_deref()
                     != Some(skill_id.as_str()) =>
         {
@@ -912,7 +929,8 @@ pub(super) fn cleanup(record: &Record) {
     for path in record.installs.iter().flat_map(|work| &work.staging) {
         let owned_name = path.file_name().is_some_and(|name| {
             let name = name.to_string_lossy();
-            name.starts_with("skills-manager-install-")
+            name.starts_with(well_known::TEMP_DIR_PREFIX)
+                || name.starts_with("skills-manager-install-")
                 || name.starts_with(crate::core::git_fetcher::CLONE_TEMP_PREFIX)
         });
         if owned_name && path.parent().and_then(|p| p.canonicalize().ok()).as_ref() == Some(&temp) {
@@ -921,14 +939,105 @@ pub(super) fn cleanup(record: &Record) {
     }
 }
 
-fn capture_destination(prepared: &mut Prepared) -> Result<(), AppError> {
+/// A marketplace or website reinstall can replace only an unchanged library copy.
+/// Return None for local edits so the coordinator requests review before writing.
+fn prepare_download(
+    store: &crate::core::skill_store::SkillStore,
+    path: std::path::PathBuf,
+    name: &str,
+    metadata: InstallSourceMetadata,
+) -> Result<Option<Prepared>, AppError> {
+    let mut name = name.to_owned();
+    let mut existing = None;
+    if matches!(metadata.source_type.as_str(), "skillssh" | "well-known") {
+        let source = metadata
+            .source_ref
+            .as_deref()
+            .ok_or_else(|| AppError::invalid_input("Missing installation source"))?;
+        if let Some(record) = store
+            .get_skill_by_source_ref(&metadata.source_type, source)
+            .map_err(AppError::db)?
+        {
+            let library = crate::core::skill_install::library_dir(&record.central_path)?;
+            let actual = installer::hash_local_source(&library).map_err(AppError::io)?;
+            if record.content_hash.as_deref() != Some(&actual) {
+                return Ok(None);
+            }
+            name = record.name;
+            existing = Some((record.id, record.central_path, actual));
+        }
+    }
+    let content = installer::hash_local_source(&path).map_err(AppError::io)?;
+    Ok(Some(Prepared {
+        path,
+        name,
+        source_identity: None,
+        source_content: content.clone(),
+        content,
+        metadata,
+        existing,
+        destination: None,
+    }))
+}
+
+fn capture_destination(
+    store: &crate::core::skill_store::SkillStore,
+    prepared: &mut Prepared,
+) -> Result<(), AppError> {
     prepared.name = crate::core::skill_metadata::sanitize_skill_name(&prepared.name)
         .ok_or_else(|| AppError::invalid_input("Invalid skill name"))?;
     prepared.destination = Some(if let Some((_, path, _)) = &prepared.existing {
         std::path::PathBuf::from(path)
+    } else if matches!(
+        prepared.metadata.source_type.as_str(),
+        "skillssh" | "well-known"
+    ) {
+        let (name, path) = crate::core::skill_install::resolve_install_target(
+            store,
+            &prepared.metadata.source_type,
+            prepared
+                .metadata
+                .source_ref
+                .as_deref()
+                .ok_or_else(|| AppError::invalid_input("Missing installation source"))?,
+            &prepared.name,
+        )?;
+        prepared.name = name;
+        path
     } else {
         installer::unique_skill_dest(&central_repo::skills_dir(), &prepared.name, &prepared.path)
             .map_err(AppError::io)?
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{
+        skill_install::install_site_skill_dir,
+        test_support::{test_repo, write_skill},
+    };
+
+    #[test]
+    fn marketplace_website_reinstall_requires_review_after_local_edits() {
+        let repo = test_repo();
+        let url = "https://skills.sh/site/example.org/demo";
+        let source = repo._tmp.path().join("download");
+        write_skill(&source, "demo");
+        let (_, installed) =
+            install_site_skill_dir(&repo.store, url, &source, None, "r", None, None).unwrap();
+        let prepare = || {
+            prepare_download(
+                &repo.store,
+                source.clone(),
+                "demo",
+                InstallSourceMetadata::website(url.into(), "r".into(), None),
+            )
+            .unwrap()
+        };
+        assert!(prepare().is_some());
+        std::fs::write(installed.central_path.join("SKILL.md"), "edited locally").unwrap();
+        assert!(prepare().is_none());
+    }
 }

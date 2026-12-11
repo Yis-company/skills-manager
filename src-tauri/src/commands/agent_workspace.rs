@@ -8,8 +8,8 @@ use crate::commands::projects::{
 use crate::core::project_skill_match::{classify_sync_status, source_ref_matches_skill_path};
 use crate::core::skill_store::{SkillRecord, SkillStore, SkillTargetRecord};
 use crate::core::{
-    content_hash, error::AppError, host::HostCtx, installer, project_scanner, scenario_service,
-    sync_engine, tool_adapters, tool_service,
+    content_hash, error::AppError, host::HostCtx, installer, project_scanner, repo_lock::RepoLock,
+    scenario_service, sync_engine, sync_metadata, tool_adapters, tool_service,
 };
 
 fn target_path_equals_skill(target_path: &str, skill_path: &str) -> bool {
@@ -255,6 +255,7 @@ fn import_agent_local_skill_to_center(
     agent: &str,
     skill_relative_path: &str,
 ) -> Result<(), AppError> {
+    let _lock = RepoLock::acquire_foreground("import agent local skill").map_err(AppError::io)?;
     let adapter = adapter_for_agent(store, agent)?;
     let skill = find_agent_skill(&adapter, skill_relative_path)?;
 
@@ -265,10 +266,11 @@ fn import_agent_local_skill_to_center(
     let all_managed = store.get_all_skills().unwrap_or_default();
     let all_targets = store.get_all_targets().unwrap_or_default();
     if let Some(existing) = find_verified_center_match(&skill, &all_managed, &all_targets) {
+        let central_path = crate::core::skill_install::library_dir(&existing.central_path)?;
         let result = installer::install_from_local_to_destination(
             &source_path,
             Some(&existing.name),
-            Path::new(&existing.central_path),
+            &central_path,
         )
         .map_err(AppError::io)?;
         store
@@ -307,6 +309,7 @@ fn import_agent_local_skill_to_center(
             agent,
             scenario_service::DeployIntent::AdoptExisting(&source_path),
         )?;
+        sync_metadata::write_all_from_db_unlocked(store).map_err(AppError::io)?;
         return Ok(());
     }
 
@@ -352,7 +355,7 @@ fn import_agent_local_skill_to_center(
         let _ = store.delete_skill(&skill_record.id);
         return Err(err);
     }
-    Ok(())
+    sync_metadata::write_all_from_db_unlocked(store).map_err(AppError::io)
 }
 
 /// Repair "stranded" center skills left behind by uploads that predate the
@@ -734,7 +737,8 @@ mod tests {
     use crate::core::project_scanner::ProjectSkillInfo;
     use crate::core::skill_store::{ScenarioRecord, SkillRecord, SkillStore};
     use crate::core::{
-        central_repo, installer, scenario_service, sync_engine, tool_adapters, tool_service,
+        central_repo, installer, scenario_service, sync_engine, sync_metadata, tool_adapters,
+        tool_service,
     };
     use std::collections::HashMap;
 
@@ -826,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn importing_agent_local_skill_attaches_target_but_not_scenario() {
+    fn importing_agent_local_skill_survives_reindex_without_joining_scenario() {
         let _guard = central_repo::test_base_dir_lock();
         let temp = tempfile::tempdir().unwrap();
         central_repo::set_test_base_dir_override(Some(temp.path().join("center")));
@@ -872,21 +876,45 @@ mod tests {
             .unwrap();
         store.set_active_scenario("active").unwrap();
 
+        // Start with a non-empty snapshot, as in an already-used library.
+        // An entirely empty snapshot has a separate startup recovery path.
+        let baseline_dir = skills_root.join("baseline");
+        std::fs::create_dir_all(&baseline_dir).unwrap();
+        std::fs::write(baseline_dir.join("SKILL.md"), "# baseline\n").unwrap();
+        import_agent_local_skill_to_center(&store, "test_agent", "baseline").unwrap();
+        sync_metadata::write_all_from_db(&store).unwrap();
+
         import_agent_local_skill_to_center(&store, "test_agent", "local-tool").unwrap();
+        let imported_id = store
+            .get_all_skills()
+            .unwrap()
+            .into_iter()
+            .find(|skill| skill.name == "local-tool")
+            .unwrap()
+            .id;
+
+        drop(store);
+        let store = SkillStore::new(&db_path).unwrap();
+        sync_metadata::reindex_from_metadata(&store).unwrap();
 
         let skills = store.get_all_skills().unwrap();
-        assert_eq!(skills.len(), 1);
+        assert_eq!(
+            skills.len(),
+            2,
+            "workspace upload must survive startup reindex"
+        );
+        let imported = store.get_skill_by_id(&imported_id).unwrap().unwrap();
         // Importing must NOT silently enroll the skill into the active scenario.
         assert!(store
-            .get_scenarios_for_skill(&skills[0].id)
+            .get_scenarios_for_skill(&imported_id)
             .unwrap()
             .is_empty());
         // But it MUST register a managed sync target for the importing agent,
         // pointed at the skill's actual on-disk location, so the workspace
         // recognizes it as managed and shows its delete button.
-        let targets = store.get_all_targets().unwrap();
+        let targets = store.get_targets_for_skill(&imported_id).unwrap();
         assert_eq!(targets.len(), 1);
-        assert_eq!(targets[0].skill_id, skills[0].id);
+        assert_eq!(targets[0].skill_id, imported_id);
         assert_eq!(targets[0].tool, "test_agent");
         assert_eq!(targets[0].target_path, skill_dir.to_string_lossy());
 
@@ -898,7 +926,7 @@ mod tests {
         assert!(meta.file_type().is_symlink());
         assert_eq!(
             std::fs::canonicalize(&skill_dir).unwrap(),
-            std::fs::canonicalize(&skills[0].central_path).unwrap()
+            std::fs::canonicalize(&imported.central_path).unwrap()
         );
 
         central_repo::set_test_base_dir_override(None);
@@ -1043,6 +1071,74 @@ mod tests {
         central_repo::set_test_base_dir_override(None);
     }
 
+    /// The match's library directory is replaced in place, so a record that
+    /// points outside the library is refused and that folder kept (#422).
+    #[test]
+    fn importing_over_a_match_recorded_outside_the_library_is_refused() {
+        let _guard = central_repo::test_base_dir_lock();
+        let temp = tempfile::tempdir().unwrap();
+        central_repo::set_test_base_dir_override(Some(temp.path().join("center")));
+        let store = SkillStore::new(&temp.path().join("store.db")).unwrap();
+
+        let skills_root = temp.path().join("agent-skills");
+        let skill_dir = skills_root.join("local-tool");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: local-tool\n---\nlocal\n",
+        )
+        .unwrap();
+
+        let outside = central_repo::skills_dir().join("../outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), "mine").unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        store
+            .insert_skill(&SkillRecord {
+                id: "existing-center".to_string(),
+                name: "local-tool".to_string(),
+                description: None,
+                source_type: "local".to_string(),
+                source_ref: Some(skill_dir.to_string_lossy().to_string()),
+                source_ref_resolved: None,
+                source_subpath: None,
+                source_branch: None,
+                source_revision: None,
+                remote_revision: None,
+                central_path: outside.to_string_lossy().to_string(),
+                content_hash: None,
+                enabled: true,
+                created_at: now,
+                updated_at: now,
+                status: "ok".to_string(),
+                update_status: "local_only".to_string(),
+                last_checked_at: Some(now),
+                last_check_error: None,
+            })
+            .unwrap();
+        store
+            .set_setting(
+                "custom_tools",
+                &serde_json::json!([{
+                    "key": "test_agent",
+                    "display_name": "Test Agent",
+                    "skills_dir": skills_root.to_string_lossy(),
+                    "project_relative_skills_dir": ".test-agent/skills"
+                }])
+                .to_string(),
+            )
+            .unwrap();
+
+        let result = import_agent_local_skill_to_center(&store, "test_agent", "local-tool");
+        central_repo::set_test_base_dir_override(None);
+        assert!(result.is_err(), "got {result:?}");
+        assert_eq!(
+            std::fs::read_to_string(outside.join("keep.txt")).unwrap(),
+            "mine"
+        );
+        assert!(!outside.join("SKILL.md").exists());
+    }
+
     #[test]
     fn importing_verified_center_match_reuses_skill_and_attaches_target() {
         let _guard = central_repo::test_base_dir_lock();
@@ -1119,6 +1215,16 @@ mod tests {
         assert_eq!(targets[0].skill_id, "existing-center");
         assert_eq!(targets[0].tool, "test_agent");
         assert_eq!(targets[0].target_path, skill_dir.to_string_lossy());
+
+        let rebuilt = SkillStore::new(&temp.path().join("rebuilt.db")).unwrap();
+        sync_metadata::reindex_from_metadata(&rebuilt).unwrap();
+        assert!(
+            rebuilt
+                .get_skill_by_id("existing-center")
+                .unwrap()
+                .is_some(),
+            "workspace upload of an existing match must persist sync metadata"
+        );
 
         central_repo::set_test_base_dir_override(None);
     }

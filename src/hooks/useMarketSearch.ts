@@ -2,6 +2,7 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
+import { getErrorMessage } from "../lib/error";
 import {
   isLoadMoreRequest,
   MARKET_SEARCH_CACHE_TTL_MS,
@@ -104,7 +105,7 @@ export function useMarketSearch(active: boolean) {
       .catch((e) => {
         if (controller.signal.aborted) return;
         console.error(e);
-        const message = e?.toString?.() || t("common.error");
+        const message = getErrorMessage(e, t("common.error"));
         setMarketError(message);
         toast.error(message);
       })

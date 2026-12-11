@@ -86,15 +86,17 @@ fn collect_skill_dirs_recursive(
 }
 
 /// Build a `DiscoveredSkillRecord` for `path` and push it onto `discovered`,
-/// unless `path` is already tracked in `managed_paths`.
+/// unless `path` is already tracked in `managed_paths` or already recorded.
+/// Several agents read the same directory (e.g. `~/.agents/skills`), so the
+/// first agent that finds a skill keeps it and the rest skip it.
 fn push_discovered(
     adapter_key: &str,
     path: PathBuf,
-    managed_paths: &[String],
+    seen: &mut HashSet<String>,
     discovered: &mut Vec<DiscoveredSkillRecord>,
 ) {
     let path_str = path.to_string_lossy().to_string();
-    if managed_paths.contains(&path_str) {
+    if !seen.insert(path_str.clone()) {
         return;
     }
     let name = skill_metadata::infer_skill_name(&path);
@@ -119,7 +121,7 @@ fn push_discovered(
 fn scan_flat_dir(
     adapter_key: &str,
     scan_dir: &Path,
-    managed_paths: &[String],
+    seen: &mut HashSet<String>,
     discovered: &mut Vec<DiscoveredSkillRecord>,
 ) {
     let entries = match std::fs::read_dir(scan_dir) {
@@ -135,21 +137,21 @@ fn scan_flat_dir(
         if is_symlink_to_central(&path) || !skill_metadata::is_valid_skill_dir(&path) {
             continue;
         }
-        push_discovered(adapter_key, path, managed_paths, discovered);
+        push_discovered(adapter_key, path, seen, discovered);
     }
 }
 
 fn scan_recursive_dir(
     adapter_key: &str,
     scan_dir: &Path,
-    managed_paths: &[String],
+    seen: &mut HashSet<String>,
     discovered: &mut Vec<DiscoveredSkillRecord>,
 ) {
     let mut skill_dirs = Vec::new();
     let mut visited = HashSet::new();
     collect_skill_dirs_recursive(scan_dir, &mut visited, &mut skill_dirs);
     for path in skill_dirs {
-        push_discovered(adapter_key, path, managed_paths, discovered);
+        push_discovered(adapter_key, path, seen, discovered);
     }
 }
 
@@ -163,6 +165,7 @@ pub fn scan_local_skills_with_adapters(
     adapters: &[tool_adapters::ToolAdapter],
 ) -> Result<ScanPlan> {
     let mut discovered = Vec::new();
+    let mut seen: HashSet<_> = managed_paths.iter().cloned().collect();
     let mut tools_scanned = 0;
 
     for adapter in adapters {
@@ -183,26 +186,16 @@ pub fn scan_local_skills_with_adapters(
             let primary_scan_dir = adapter.skills_dir();
             if primary_scan_dir.exists() {
                 if adapter.recursive_scan {
-                    scan_recursive_dir(
-                        &adapter.key,
-                        &primary_scan_dir,
-                        managed_paths,
-                        &mut discovered,
-                    );
+                    scan_recursive_dir(&adapter.key, &primary_scan_dir, &mut seen, &mut discovered);
                 } else {
-                    scan_flat_dir(
-                        &adapter.key,
-                        &primary_scan_dir,
-                        managed_paths,
-                        &mut discovered,
-                    );
+                    scan_flat_dir(&adapter.key, &primary_scan_dir, &mut seen, &mut discovered);
                 }
             }
         }
 
         // Additional scan dirs are already resolved to concrete skills roots.
         for scan_dir in additional_dirs {
-            scan_flat_dir(&adapter.key, &scan_dir, managed_paths, &mut discovered);
+            scan_flat_dir(&adapter.key, &scan_dir, &mut seen, &mut discovered);
         }
     }
 
@@ -407,6 +400,49 @@ mod tests {
             plan.discovered[0].found_path,
             plugin_skills.join("packaged-skill").to_string_lossy()
         );
+    }
+
+    #[test]
+    fn a_directory_shared_by_several_agents_is_listed_once() {
+        // #641: Codex, GitHub Copilot, Pi and others all read
+        // `~/.agents/skills`; one skill there was listed once per agent.
+        let tmp = tempdir().unwrap();
+        let shared = tmp.path().join("shared");
+        write_skill(&shared.join("foo"));
+
+        let adapter = |key: &str| tool_adapters::ToolAdapter {
+            key: key.into(),
+            display_name: key.into(),
+            relative_skills_dir: String::new(),
+            relative_detect_dir: String::new(),
+            additional_scan_dirs: vec![],
+            override_skills_dir: Some(shared.to_string_lossy().to_string()),
+            is_custom: true,
+            recursive_scan: false,
+            project_relative_skills_dir: None,
+            category: Default::default(),
+        };
+        // The third agent reaches the directory through an additional scan
+        // dir, the way GitHub Copilot does.
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let via_extra_dir = tool_adapters::ToolAdapter {
+            override_skills_dir: Some(elsewhere.to_string_lossy().to_string()),
+            additional_scan_dirs: vec![shared.to_string_lossy().to_string()],
+            ..adapter("c")
+        };
+
+        let plan =
+            scan_local_skills_with_adapters(&[], &[adapter("a"), adapter("b"), via_extra_dir])
+                .unwrap();
+        assert_eq!(plan.tools_scanned, 3);
+        assert_eq!(plan.skills_found, 1);
+        assert_eq!(plan.discovered.len(), 1);
+        assert_eq!(plan.discovered[0].tool, "a");
+
+        let groups = group_discovered(&plan.discovered);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].locations.len(), 1);
     }
 
     #[test]

@@ -398,11 +398,7 @@ pub(crate) fn run_preset_deployment(
         bail!("no enabled, installed coding agents found");
     }
     let pair_count = skill_ids.len() * agent_keys.len();
-    let existing: std::collections::HashSet<(String, String)> = existing_targets
-        .iter()
-        .filter(|target| !deploy || target.status == "ok")
-        .map(|target| (target.skill_id.clone(), target.tool.clone()))
-        .collect();
+    let existing = crate::skills::deploy::existing_deployments(store, &existing_targets, deploy)?;
     let changed: std::collections::HashSet<(String, String)> = skill_ids
         .iter()
         .flat_map(|skill_id| {

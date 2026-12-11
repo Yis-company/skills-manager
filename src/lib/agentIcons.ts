@@ -31,6 +31,8 @@ const AGENT_ICON_FILES = new Map(
     kiro: "kiro.svg",
     kode: "kode.png",
     mcpjam: "mcpjam.png",
+    minimax_code: "minimax_code.png",
+    workbuddy_overseas: "workbuddy.png",
     mistral_vibe: "mistral_vibe.svg",
     mux: "mux.png",
     neovate: "neovate.png",
@@ -74,4 +76,8 @@ export function agentIconNeedsDarkInvert(agentKey: string): boolean {
 
 export function hasAgentIcon(agentKey: string): boolean {
   return AGENT_ICON_FILES.has(agentKey);
+}
+
+export function listAgentIconKeys() {
+  return [...AGENT_ICON_FILES.keys()].sort();
 }

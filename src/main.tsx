@@ -3,6 +3,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import App from "./App.tsx";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { i18nReady } from "./i18n";
 
 import "./index.css";
@@ -34,7 +35,9 @@ logStartupEvent("i18n_ready", performance.now()).catch(() => {});
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <App />
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
     </QueryClientProvider>
   </StrictMode>,
 );

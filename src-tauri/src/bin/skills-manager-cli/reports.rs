@@ -151,6 +151,8 @@ pub(crate) struct InstallReport {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct UpdateReport {
+    pub(crate) update_status: String,
+    pub(crate) skipped: bool,
     pub(crate) skill_id: String,
     pub(crate) name: String,
     pub(crate) source_type: String,

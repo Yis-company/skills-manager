@@ -97,7 +97,7 @@ pub fn apply_project_agent_change_core(
         Path::new(&record.path),
         &configs,
         &plan.skills,
-        configured_mode.as_deref(),
+        super::planning::project_sync_modes(&store, configured_mode.as_deref()),
         false,
     );
     // Saved even when some agents failed: it is still what the user

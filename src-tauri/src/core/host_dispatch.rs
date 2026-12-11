@@ -35,12 +35,15 @@ pub const COMMANDS: &[&str] = &[
     "set_custom_tool_project_path",
     "reset_custom_tool_project_path",
     "add_custom_tool",
+    "set_custom_tool_icon",
     "remove_custom_tool",
     // Skills
     "get_managed_skills",
     "get_skills_for_preset",
     "get_skill_document",
     "get_source_skill_document",
+    "list_skill_files",
+    "read_skill_file",
     "get_skill_source_diff",
     "delete_managed_skill",
     "delete_managed_skills",
@@ -245,6 +248,12 @@ pub fn dispatch(ctx: &HostCtx, command: &str, args: &Value) -> Result<Value, App
             a.req("displayName")?,
             a.req("skillsDir")?,
             a.opt("projectRelativeSkillsDir")?,
+            a.opt("icon")?,
+        )),
+        "set_custom_tool_icon" => reply(tools::set_custom_tool_icon_core(
+            &ctx.store,
+            a.req("key")?,
+            a.opt("icon")?,
         )),
         "remove_custom_tool" => reply(tools::remove_custom_tool_core(ctx, a.req("key")?)),
         // Skills
@@ -256,6 +265,15 @@ pub fn dispatch(ctx: &HostCtx, command: &str, args: &Value) -> Result<Value, App
         "get_source_skill_document" => reply(skills::get_source_skill_document_core(
             ctx,
             a.req("skillId")?,
+        )),
+        "list_skill_files" => reply(skills::list_skill_files_internal(
+            &ctx.store,
+            a.req("skillId")?,
+        )),
+        "read_skill_file" => reply(skills::read_skill_file_internal(
+            &ctx.store,
+            a.req("skillId")?,
+            a.req("relativePath")?,
         )),
         "get_skill_source_diff" => {
             reply(skills::get_skill_source_diff_core(ctx, a.req("skillId")?))
@@ -2558,6 +2576,50 @@ mod tests {
             .map(|tool| tool["key"].as_str().unwrap())
             .collect();
         assert!(keys.contains(&"claude_code"), "got {keys:?}");
+    }
+
+    #[test]
+    fn custom_icons_and_skill_files_follow_the_selected_host() {
+        let host = test_host();
+        let ctx = &host.ctx;
+        dispatch(ctx,"add_custom_tool",&json!({"key":"custom_test","displayName":"Test","skillsDir":host.tmp.path().join("custom"),"icon":"cursor"})).unwrap();
+        dispatch(
+            ctx,
+            "set_custom_tool_icon",
+            &json!({"key":"custom_test","icon":"codex"}),
+        )
+        .unwrap();
+        let tools = dispatch(ctx, "get_tool_status", &json!({})).unwrap();
+        let custom = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["key"] == "custom_test")
+            .unwrap();
+        assert_eq!(custom["icon"], "codex");
+        let dir = crate::core::central_repo::skills_dir().join("demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "# Demo").unwrap();
+        ctx.store
+            .insert_skill(&crate::core::test_support::sample_skill(
+                "demo", "demo", &dir,
+            ))
+            .unwrap();
+        let files = dispatch(ctx, "list_skill_files", &json!({"skillId":"demo"})).unwrap();
+        assert_eq!(files[0]["relative_path"], "SKILL.md");
+        let file = dispatch(
+            ctx,
+            "read_skill_file",
+            &json!({"skillId":"demo","relativePath":"SKILL.md"}),
+        )
+        .unwrap();
+        assert_eq!(file["text"], "# Demo");
+        assert!(dispatch(
+            ctx,
+            "read_skill_file",
+            &json!({"skillId":"demo","relativePath":"../SKILL.md"})
+        )
+        .is_err());
     }
 
     #[test]

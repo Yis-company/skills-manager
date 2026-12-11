@@ -54,7 +54,8 @@ pub async fn git_backup_fetch(store: State<'_, Arc<SkillStore>>) -> Result<(), A
     };
     let skills_dir = central_repo::skills_dir();
     tokio::task::spawn_blocking(move || {
-        git_backup::fetch_remote(&skills_dir).map_err(AppError::git)
+        git_backup::with_repo_lock("git fetch", || git_backup::fetch_remote(&skills_dir))
+            .map_err(AppError::git)
     })
     .await?
 }
@@ -81,28 +82,6 @@ pub async fn git_backup_init(store: State<'_, Arc<SkillStore>>) -> Result<(), Ap
         .map_err(AppError::git)
     })
     .await?
-}
-
-/// Move credentials embedded in `url` into the OS keychain and return the
-/// sanitized URL. Falls back to the original URL when the keychain is
-/// unavailable (e.g. Linux without a secret service) so backup keeps working
-/// with the legacy embedded-credential behavior.
-fn sanitize_url_to_keychain(url: &str) -> String {
-    let Some((cred, sanitized)) = git_credentials::split_credentials_from_url(url) else {
-        return url.to_string();
-    };
-    let Some(host) = git_credentials::https_host(&sanitized) else {
-        return url.to_string();
-    };
-    match git_credentials::store_credential(&host, &cred) {
-        Ok(()) => sanitized,
-        Err(e) => {
-            log::warn!(
-                "git credentials: keychain unavailable, keeping embedded credentials: {e:#}"
-            );
-            url.to_string()
-        }
-    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -247,7 +226,11 @@ pub async fn github_device_flow_poll(
 #[tauri::command]
 pub async fn git_backup_sanitize_remote_url(url: String) -> Result<String, AppError> {
     git_fetcher::validate_git_url(&url).map_err(AppError::git)?;
-    tokio::task::spawn_blocking(move || Ok(sanitize_url_to_keychain(url.trim()))).await?
+    tokio::task::spawn_blocking(move || {
+        sync_join::with_url_credentials(url.trim(), true, |clean| Ok(clean.to_string()))
+            .map_err(classify_git_chain)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -259,9 +242,11 @@ pub async fn git_backup_set_remote(
     git_fetcher::validate_git_url(&url).map_err(AppError::git)?;
     let skills_dir = central_repo::skills_dir();
     tokio::task::spawn_blocking(move || {
-        let effective = sanitize_url_to_keychain(url.trim());
-        git_backup::set_remote(&skills_dir, &effective).map_err(classify_git_chain)?;
-        Ok(effective)
+        sync_join::with_url_credentials(url.trim(), true, |clean| {
+            git_backup::set_remote(&skills_dir, clean)?;
+            Ok(clean.to_string())
+        })
+        .map_err(classify_git_chain)
     })
     .await?
 }
@@ -405,11 +390,7 @@ async fn join_remote(store: &Arc<SkillStore>, ctx: &HostCtx, url: String) -> Res
     git_fetcher::validate_git_url(&url).map_err(AppError::git)?;
     sync_engine_pref(store);
     let ctx = ctx.clone();
-    tokio::task::spawn_blocking(move || {
-        let effective = sanitize_url_to_keychain(url.trim());
-        sync_join::join(&ctx, &effective).map(|_| ())
-    })
-    .await?
+    tokio::task::spawn_blocking(move || sync_join::join(&ctx, url.trim()).map(|_| ())).await?
 }
 
 /// Recovery ("Fix Sync Setup", unrelated histories): join the remote again.

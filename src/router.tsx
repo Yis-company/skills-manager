@@ -6,6 +6,7 @@ import { HelpDialog } from "./components/HelpDialog";
 import { Layout } from "./components/Layout";
 import { RemotePickerHost } from "./components/RemoteDirectoryPicker";
 import { ShutdownGuard } from "./components/ShutdownGuard";
+import { WhatsNewOnUpdate } from "./components/WhatsNewDialog";
 import { AppProvider } from "./context/AppContext";
 import { WorkspaceChangesProvider } from "./context/WorkspaceChangesContext";
 import { Dashboard } from "./views/Dashboard";
@@ -23,6 +24,7 @@ const rootRoute = createRootRoute({
     <WorkspaceChangesProvider>
       <AppProvider>
         <Layout />
+        <WhatsNewOnUpdate />
         <HelpDialog />
         <CloseActionGuard />
         <ShutdownGuard />

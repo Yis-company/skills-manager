@@ -1,5 +1,7 @@
 import { useMemo } from "react";
+import { useTranslation } from "react-i18next";
 
+import { diffExceedsBudget } from "../lib/diffBudget";
 import { cn } from "../utils";
 
 interface DocumentDiffViewerProps {
@@ -238,8 +240,21 @@ function DiffCell({
 }
 
 export function DocumentDiffViewer({ original, updated, className }: DocumentDiffViewerProps) {
-  const rows = useMemo(() => buildDiffRows(original, updated), [original, updated]);
-  const hunks = useMemo(() => buildHunks(rows), [rows]);
+  const { t } = useTranslation();
+
+  const rows = useMemo(
+    () => (diffExceedsBudget(original, updated) ? null : buildDiffRows(original, updated)),
+    [original, updated],
+  );
+
+  const hunks = useMemo(() => (rows ? buildHunks(rows) : []), [rows]);
+
+  if (!rows)
+    return (
+      <div className={cn("px-4 py-4 text-[12px] text-muted", className)}>
+        {t("common.diffTooLarge")}
+      </div>
+    );
 
   if (hunks.length === 0) {
     return (

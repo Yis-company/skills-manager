@@ -6,6 +6,10 @@
 //! a static askpass script that only echoes environment variables.
 
 use anyhow::{Context, Result};
+// The platform wrapper refuses to create entries when the desktop keychain
+// is unavailable, even after the test harness installs an in-memory store.
+#[cfg(test)]
+use keyring_core as keyring;
 use std::path::PathBuf;
 
 use super::central_repo;
@@ -274,9 +278,6 @@ pub fn credential_env_for_url(url: &str) -> Vec<(String, String)> {
 pub(crate) fn use_mock_keyring() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
-        // keyring v1 installs the platform store on first use, so force that first
-        // or it would replace the mock.
-        let _ = keyring::Entry::store_status();
         keyring_core::set_default_store(
             keyring_core::mock::Store::new().expect("mock keyring store"),
         );

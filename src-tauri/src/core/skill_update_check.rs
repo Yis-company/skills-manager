@@ -399,6 +399,9 @@ pub(crate) fn should_skip_update_check(
     skill: &SkillRecord,
     force: bool,
 ) -> Result<bool, AppError> {
+    if skill.update_status == "source_gone" {
+        return Ok(!force);
+    }
     if force {
         return Ok(false);
     }
@@ -424,9 +427,13 @@ pub(crate) fn should_skip_update_check(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::central_repo;
     use crate::core::test_support::write_skill;
     use crate::core::test_support::{sample_skill, test_repo, write_skill_dir, TestRepo};
+    use crate::core::{
+        central_repo,
+        skill_update::{apply_git_skill_update, upstream_absence_is_certain},
+        sync_metadata,
+    };
     use std::fs;
     use std::path::PathBuf;
 
@@ -984,5 +991,161 @@ mod tests {
         assert_eq!(dto.update_status, "unknown");
         let stored = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
         assert_eq!(stored.last_checked_at, None, "no network, no write");
+    }
+    #[test]
+    fn upstream_lookup_follows_locator_before_declaring_removal() {
+        let repo = test_repo();
+        let (dir, url, first) = monorepo(&repo);
+        insert_monorepo_skill(&repo.store, "a", &url, Some("skills/a"), &first);
+        git_in(&dir, &["mv", "skills/a", "skills/moved"]);
+        git_in(&dir, &["commit", "-qm", "move a"]);
+        let stored = repo.store.get_skill_by_id("a").unwrap().unwrap();
+        let mut source = git_source_from_skill(&stored).unwrap();
+        source.locator_skill_id = Some("a".to_string());
+        let head = git_in(&dir, &["rev-parse", "HEAD"]);
+        let result =
+            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None).unwrap();
+        assert_eq!(result.skill.update_status, "up_to_date");
+        assert_eq!(result.skill.source_subpath.as_deref(), Some("skills/moved"));
+
+        git_in(&dir, &["rm", "-r", "skills/moved"]);
+        git_in(&dir, &["commit", "-qm", "retire a"]);
+        let head = git_in(&dir, &["rev-parse", "HEAD"]);
+        let result =
+            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None).unwrap();
+        assert_eq!(result.skill.update_status, "source_gone");
+
+        // An explicit retry can recover the same locator at another location.
+        write_skill(&dir.join("restored"), "a");
+        git_in(&dir, &["add", "restored"]);
+        git_in(&dir, &["commit", "-qm", "restore a"]);
+        let stored = repo.store.get_skill_by_id("a").unwrap().unwrap();
+        let head = git_in(&dir, &["rev-parse", "HEAD"]);
+        let result =
+            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None).unwrap();
+        assert_eq!(result.skill.update_status, "up_to_date");
+    }
+
+    #[test]
+    fn upstream_symlink_modes_are_not_removals_even_when_materialized_as_files() {
+        let repo = test_repo();
+        let (dir, url, first) = monorepo(&repo);
+        insert_monorepo_skill(&repo.store, "a", &url, Some("skills/a"), &first);
+        let stored = repo.store.get_skill_by_id("a").unwrap().unwrap();
+        let mut source = git_source_from_skill(&stored).unwrap();
+        source.subpath = Some("skills\\a".to_string());
+        assert!(!upstream_absence_is_certain(
+            &dir,
+            &source,
+            &AppError::not_found("path separator")
+        ));
+        source.subpath = Some("skills/a".to_string());
+        // Real Git mode 120000, but a plain file on disk, as on Windows with
+        // core.symlinks=false. Cover both the leaf and its ancestor.
+        git_in(&dir, &["rm", "-r", "skills"]);
+        fs::write(dir.join("target"), "missing-target").unwrap();
+        let blob = git_in(&dir, &["hash-object", "-w", "target"]);
+        for path in ["skills/a", "skills"] {
+            git_in(&dir, &["read-tree", "--empty"]);
+            git_in(
+                &dir,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    "120000",
+                    &blob,
+                    path,
+                ],
+            );
+            git_in(&dir, &["commit", "-qm", path]);
+            let err = AppError::not_found("not materialized as a directory");
+            assert!(!upstream_absence_is_certain(&dir, &source, &err), "{path}");
+            source.locator_skill_id = Some("a".to_string());
+            assert!(
+                !upstream_absence_is_certain(&dir, &source, &err),
+                "locator {path}"
+            );
+            source.locator_skill_id = None;
+        }
+        // A regular file replacing the directory really does remove the skill.
+        git_in(&dir, &["read-tree", "--empty"]);
+        git_in(
+            &dir,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                "100644",
+                &blob,
+                "skills",
+            ],
+        );
+        git_in(&dir, &["commit", "-qm", "ordinary file"]);
+        assert!(upstream_absence_is_certain(
+            &dir,
+            &source,
+            &AppError::not_found("gone")
+        ));
+        assert!(!upstream_absence_is_certain(
+            &dir,
+            &source,
+            &AppError::invalid_input("unsafe path")
+        ));
+        assert!(!upstream_absence_is_certain(
+            &dir,
+            &source,
+            &AppError::io("unreadable")
+        ));
+    }
+
+    #[test]
+    fn deleted_upstream_skill_becomes_terminal_without_touching_library() {
+        let repo = test_repo();
+        let (dir, url, first) = monorepo(&repo);
+        insert_monorepo_skill(&repo.store, "a", &url, Some("skills/a"), &first);
+        let central = central_repo::skills_dir().join("a");
+        fs::write(central.join("mine.txt"), "keep me").unwrap();
+        git_in(&dir, &["rm", "-r", "skills/a"]);
+        git_in(&dir, &["commit", "-qm", "retire a"]);
+
+        let stored = repo.store.get_skill_by_id("a").unwrap().unwrap();
+        let source = git_source_from_skill(&stored).unwrap();
+        let head = git_in(&dir, &["rev-parse", "HEAD"]);
+        let result =
+            apply_git_skill_update(&repo.store, &stored, &source, &dir, &head, None).unwrap();
+        assert_eq!(result.skill.update_status, "source_gone");
+        assert!(!result.content_changed);
+        assert!(result.pending_removals.is_empty());
+        assert_eq!(
+            fs::read_to_string(central.join("mine.txt")).unwrap(),
+            "keep me"
+        );
+        assert_eq!(result.skill.source_ref.as_deref(), Some(url.as_str()));
+        assert_eq!(
+            result.skill.source_revision.as_deref(),
+            Some(first.as_str())
+        );
+        assert!(prefetch_skill_remote(&repo.store, "a", false, None).is_none());
+        let dto = check_skill_update_internal_with_remote(
+            &repo.store,
+            "a",
+            false,
+            prefetch(&url, "another-head"),
+        )
+        .unwrap();
+        assert_eq!(dto.update_status, "source_gone");
+        let stored = repo.store.get_skill_by_id("a").unwrap().unwrap();
+        assert!(!should_skip_update_check(&repo.store, &stored, true).unwrap());
+        sync_metadata::write_all_from_db(&repo.store).unwrap();
+        sync_metadata::reindex_from_metadata(&repo.store).unwrap();
+        assert_eq!(
+            repo.store
+                .get_skill_by_id("a")
+                .unwrap()
+                .unwrap()
+                .update_status,
+            "source_gone"
+        );
     }
 }

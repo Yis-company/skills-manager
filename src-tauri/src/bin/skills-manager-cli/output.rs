@@ -16,6 +16,18 @@ use serde::Serialize;
 /// another name.
 pub(crate) fn error_envelope(err: &anyhow::Error) -> serde_json::Value {
     let message = format!("{err:#}");
+    if let Some(selection) = err.downcast_ref::<crate::skills::install::SkillSelectionError>() {
+        let mut value = serde_json::json!({
+            "ok": false,
+            "code": selection.code,
+            "message": message.clone(),
+            "error": message,
+        });
+        if !selection.candidates.is_empty() {
+            value["details"] = serde_json::json!({ "candidates": selection.candidates });
+        }
+        return value;
+    }
     match err.downcast_ref::<AppError>() {
         Some(app_err) if app_err.details.is_some() || app_err.kind == ErrorKind::SkillExists => {
             let mut value = serde_json::to_value(app_err).unwrap();
