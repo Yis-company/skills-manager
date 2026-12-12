@@ -22,6 +22,13 @@ interface MultiSelectToolbarLabels {
   deselectAll: string;
   cancel: string;
   more: string;
+  /**
+   * Already-translated note shown after the count when some selected rows are
+   * not on screen (a collapsed Source, or a filter they no longer match). Omit
+   * it, or leave it out entirely, when everything selected is visible: the
+   * count then reads as it always has.
+   */
+  hiddenSelected?: string;
 }
 
 interface MultiSelectToolbarProps {
@@ -62,6 +69,9 @@ export function MultiSelectToolbar({
       <span className="text-[13px] tabular-nums text-muted">
         {hasSelection ? labels.selected : labels.hint}
       </span>
+      {hasSelection && labels.hiddenSelected && (
+        <span className="text-[13px] tabular-nums text-faint">{labels.hiddenSelected}</span>
+      )}
 
       {inlineActions.map((action) => (
         <button

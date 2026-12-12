@@ -332,19 +332,13 @@ pub fn apply_agent_change(
     project_root: &Path,
     configs: &[AgentSkillConfig],
     changes: &[SkillChange],
-    configured_mode: Option<&str>,
+    mode_for: impl Fn(&str) -> sync_engine::SyncMode,
     remove_real_dirs: bool,
 ) -> Vec<SkillOutcome> {
     changes
         .iter()
         .map(|change| {
-            apply_skill_change(
-                project_root,
-                configs,
-                change,
-                configured_mode,
-                remove_real_dirs,
-            )
+            apply_skill_change(project_root, configs, change, &mode_for, remove_real_dirs)
         })
         .collect()
 }
@@ -353,7 +347,7 @@ fn apply_skill_change(
     project_root: &Path,
     configs: &[AgentSkillConfig],
     change: &SkillChange,
-    configured_mode: Option<&str>,
+    mode_for: &impl Fn(&str) -> sync_engine::SyncMode,
     remove_real_dirs: bool,
 ) -> SkillOutcome {
     let mut outcome = SkillOutcome {
@@ -401,7 +395,7 @@ fn apply_skill_change(
                     .as_deref()
                     .ok_or_else(|| anyhow!("No library skill to deploy from"))?;
                 let root = if change.enabled { root } else { disabled };
-                let mode = sync_engine::sync_mode_for_tool(agent, configured_mode);
+                let mode = mode_for(agent);
                 deploy_skill(source, &root, &change.relative_path, mode)
             })
         };
@@ -1247,7 +1241,13 @@ mod tests {
         }
 
         fn apply(&self, plan: &AgentChangePlan) -> Vec<SkillOutcome> {
-            apply_agent_change(&self.root, &self.configs, &plan.skills, None, false)
+            apply_agent_change(
+                &self.root,
+                &self.configs,
+                &plan.skills,
+                |_| sync_engine::configured_sync_mode(None),
+                false,
+            )
         }
     }
 
@@ -1413,7 +1413,13 @@ mod tests {
         );
         assert_eq!(change.removes, vec!["codex"]);
 
-        let outcomes = apply_agent_change(&project.root, &project.configs, &[change], None, true);
+        let outcomes = apply_agent_change(
+            &project.root,
+            &project.configs,
+            &[change],
+            |_| sync_engine::configured_sync_mode(None),
+            true,
+        );
 
         assert!(outcomes[0].removed.is_empty());
         assert_eq!(outcomes[0].failed[0].agent, "codex");
@@ -1440,7 +1446,13 @@ mod tests {
         );
         assert_eq!(change.removes, vec!["codex"]);
 
-        let outcomes = apply_agent_change(&project.root, &project.configs, &[change], None, true);
+        let outcomes = apply_agent_change(
+            &project.root,
+            &project.configs,
+            &[change],
+            |_| sync_engine::configured_sync_mode(None),
+            true,
+        );
 
         assert_eq!(outcomes[0].removed, vec!["codex"]);
         assert!(!codex.exists());

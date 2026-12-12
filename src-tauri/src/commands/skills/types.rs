@@ -14,6 +14,7 @@ pub struct BatchUpdateSkillsResult {
     /// version does not have. Named so the user can go and look, rather than
     /// wondering why the badge did not clear.
     pub held_back: Vec<String>,
+    pub source_gone: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -33,6 +34,24 @@ pub struct SourceSkillDocumentDto {
     pub revision: String,
 }
 
+/// One file in a skill's central copy, from the same enumeration as the
+/// content hash and the source diff.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct SkillFileDto {
+    pub relative_path: String,
+    pub size: u64,
+    pub executable: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SkillFileContentDto {
+    pub relative_path: String,
+    /// "text" | "binary" | "too_large"
+    pub content_kind: String,
+    /// Present only when `content_kind == "text"`.
+    pub text: Option<String>,
+}
+
 /// Whole-directory diff between the central copy (`original`) and the source
 /// (`updated`), covering the same file scope that drives the update badge so
 /// the diff can never come back empty while the badge says "update available".
@@ -42,6 +61,9 @@ pub struct SkillSourceDiffDto {
     pub source_label: String,
     pub revision: String,
     pub entries: Vec<SkillSourceDiffEntryDto>,
+    /// More files differ than `entries` lists (the entry limit); the
+    /// scan stopped there, so the total is unknown.
+    pub truncated: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -49,7 +71,8 @@ pub struct SkillSourceDiffEntryDto {
     pub relative_path: String,
     /// "added" | "removed" | "modified"
     pub status: String,
-    /// "text" | "binary" | "too_large" | "permission_only"
+    /// "text" | "binary" | "too_large" | "permission_only" | "omitted"
+    /// ("omitted": text past the preview's [`MAX_DIFF_TEXT_BYTES`] budget)
     pub content_kind: String,
     /// Present only when `content_kind == "text"`.
     pub original_text: Option<String>,
@@ -57,7 +80,6 @@ pub struct SkillSourceDiffEntryDto {
     pub executable_before: bool,
     pub executable_after: bool,
 }
-
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GitSkillPreview {
     /// Path relative to the resolved scan root, using `/` separators. Stable key.
@@ -70,6 +92,9 @@ pub struct GitSkillPreview {
 pub struct GitPreviewResult {
     pub temp_dir: String,
     pub skills: Vec<GitSkillPreview>,
+    /// Retained by the operation for confirmation, never accepted from the UI.
+    #[serde(skip)]
+    pub(crate) site_metadata: Option<crate::core::skill_install::InstallSourceMetadata>,
 }
 
 #[derive(Debug, serde::Deserialize)]

@@ -269,13 +269,10 @@ fn round(store: &SkillStore, summary: &mut Option<merge::MergeSummary>) -> Outco
     if git_backup::ensure_no_interrupted_git_operation(&skills_dir).is_err() {
         return Outcome::Skipped("interrupted git operation");
     }
-
-    // See the true remote state (3d-γ): rounds are debounced, so one quiet
-    // fetch per round is cheap; offline it just leaves the refs stale.
+    // Join can replace the whole library, so fetch under the same lock.
     if let Err(e) = git_backup::fetch_remote(&skills_dir) {
         log::debug!("auto backup: fetch failed (continuing offline): {e:#}");
     }
-
     let status = match git_backup::get_status(&skills_dir) {
         Ok(status) => status,
         Err(e) => return Outcome::Failed(format!("{e:#}")),
@@ -517,6 +514,31 @@ mod tests {
         assert_eq!(run_round_blocking(&env.store).0, Outcome::UpToDate);
     }
 
+    /// Git for Windows defaults to `core.autocrlf=true`, so a checkout writes the
+    /// metadata files in CRLF. The round's projection rewrites them in LF; status
+    /// reports them modified, `git add` normalizes them back and the commit finds
+    /// nothing to commit. That must not fail the round (#681 fixed the same case
+    /// in the pre-merge step).
+    #[test]
+    fn line_ending_only_changes_do_not_fail_the_round() {
+        let env = test_env();
+        // First round puts the metadata files under version control.
+        assert_eq!(run_round_blocking(&env.store).0, Outcome::BackedUp);
+
+        // Check the tree out again the way Git for Windows would.
+        git(&env.skills_dir, &["config", "core.autocrlf", "true"]);
+        git(&env.skills_dir, &["rm", "-r", "-q", "--cached", "."]);
+        git(&env.skills_dir, &["reset", "-q", "--hard"]);
+        let schema = std::fs::read(env.skills_dir.join(".skills-manager/schema.json")).unwrap();
+        assert!(
+            schema.windows(2).any(|w| w == b"\r\n"),
+            "metadata is checked out in CRLF"
+        );
+
+        assert_eq!(run_round_blocking(&env.store).0, Outcome::UpToDate);
+        assert_eq!(env.store.get_setting(SETTING_LAST_ERROR).unwrap(), None);
+    }
+
     #[test]
     fn a_reftable_repo_fails_the_round_visibly_instead_of_skipping() {
         let env = test_env();
@@ -559,6 +581,7 @@ mod tests {
         let meta = crate::core::sync_metadata::SkillMetaFile {
             schema_version: 1,
             skill_id: id.to_string(),
+            name: None,
             path: path.to_string(),
             path_key: path.to_string(),
             enabled: true,

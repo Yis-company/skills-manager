@@ -9,7 +9,7 @@ use crate::core::project_scanner;
 use crate::core::project_skill_match::{classify_sync_status, find_best_center_match};
 use crate::core::skill_store::{ProjectRecord, SkillRecord};
 
-#[derive(Serialize, Default)]
+#[derive(Debug, Serialize, Default)]
 pub struct SyncHealthDto {
     pub in_sync: usize,
     pub project_newer: usize,
@@ -18,7 +18,7 @@ pub struct SyncHealthDto {
     pub project_only: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct ProjectDto {
     pub id: String,
     pub name: String,

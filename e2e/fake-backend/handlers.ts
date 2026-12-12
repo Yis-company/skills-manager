@@ -1,5 +1,6 @@
 import type { InvokeArgs } from "@tauri-apps/api/core";
 
+import { version } from "../../package.json";
 import type { OperationResultsRequest } from "../../src/context/useOperationPersistence";
 import type { ShutdownAction, ShutdownRequest } from "../../src/lib/shutdown";
 import type {
@@ -800,11 +801,13 @@ export const handlers = {
   resource_sync_request: () => ({ conflicts: [] }),
   check_app_update: (_args, state): AppUpdateInfo => state.appUpdate,
   update_install_blocker: nothing,
+  "plugin:app|version": () => version,
   "plugin:opener|open_url": nothing,
   "plugin:dialog|open": (_args, state) => state.dialogPaths.shift() ?? null,
 
   // ── Settings ──
-  get_settings: ({ key }: { key: string }, state) => state.settings[key] ?? null,
+  get_settings: ({ key }: { key: string }, state) =>
+    state.settings[key] ?? (key === "whats_new_seen_version" ? version : null),
   set_settings: ({ key, value }: { key: string; value: string }, state) => {
     state.settings[key] = value;
 
@@ -1012,6 +1015,23 @@ export const handlers = {
 
     return null;
   },
+  list_skill_files: () =>
+    ["SKILL.md", "docs/notes.md"].map((relative_path) => ({
+      relative_path,
+      size: 16,
+      executable: false,
+    })),
+  read_skill_file: ({ relativePath }: { relativePath: string }) => ({
+    relative_path: relativePath,
+    content_kind: "text",
+    text: relativePath === "SKILL.md" ? "Root document" : "[Overview](../SKILL.md)",
+  }),
+  update_skill: ({ skillId }: { skillId: string }, state) => ({
+    skill: state.skills.find((item) => item.id === skillId),
+    content_changed: false,
+    pending_removals: [],
+    removal_approval: null,
+  }),
   get_source_skill_document: ({ skillId }: { skillId: string }, state) => ({
     skill_id: skillId,
     filename: "SKILL.md",

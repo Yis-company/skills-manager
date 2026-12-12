@@ -1,22 +1,33 @@
 use anyhow::{Context, Result};
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::time::{Duration, Instant};
 
 use super::git2_engine;
+use super::git_command::git_command;
 use super::git_credentials;
 use super::merge::protocol;
 use super::repo_lock::RepoLock;
 
-/// Create a `Command` for git that hides the console window on Windows.
-fn git_command() -> Command {
-    #[allow(unused_mut)]
-    let mut cmd = Command::new("git");
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    cmd
+/// Upper bound for a single network round-trip against the backup remote
+/// (fetch, push, ls-remote): 300s total deadline. Slow-but-moving HTTP
+/// transfers are caught earlier by the low-speed config below; this kills
+/// only a truly hung SSH/HTTPS session so it surfaces as an error the
+/// caller can handle (retry, skip, go offline), never as a lock the whole
+/// app waits on. Local-only commands bypass this and are unaffected.
+const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Subcommands that reach the network. Only these get the killable wait;
+/// everything else keeps the plain blocking `output()` (they are local and
+/// cannot wedge the repo lock on a dead socket).
+fn is_network_command(args: &[&str]) -> bool {
+    matches!(args.first(), Some(cmd) if {
+        let cmd = cmd.trim_start_matches('-');
+        matches!(
+            cmd,
+            "fetch" | "push" | "pull" | "ls-remote" | "clone" | "archive"
+        )
+    })
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -415,20 +426,7 @@ pub fn remote_has_heads(url: &str) -> Result<bool> {
         return Ok(refs.iter().any(|r| r.starts_with("refs/heads/")));
     }
     let env = git_credentials::credential_env_for_url(url);
-    let output = git_command()
-        .args(["ls-remote", "--heads"])
-        .arg(url)
-        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .output()
-        .context("Failed to run git command")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!(
-            "git ls-remote failed: {}",
-            redact_urls_in_text(stderr.trim())
-        );
-    }
-    Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
+    Ok(!run_git_env(Path::new("."), &["ls-remote", "--heads", "--", url], &env)?.is_empty())
 }
 
 /// Remove the remote origin. Idempotent: succeeds when the repo or the
@@ -623,11 +621,16 @@ pub(crate) fn push_unlocked(skills_dir: &Path) -> Result<()> {
 
     let env = remote_credential_env(skills_dir);
 
-    // Push branch first; if no upstream, set it.
+    // Retry with `-u` only when there is no upstream. Never retry auth or
+    // network failures on a branch that is already tracking its remote.
     let result = run_git_env(skills_dir, &["push"], &env);
     if result.is_err() {
-        log::info!("git push: no upstream tracking, retrying with -u origin {branch}");
-        run_git_env_checked(skills_dir, &["push", "-u", "origin", &branch], &env)?;
+        if run_git(skills_dir, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_err() {
+            log::info!("git push: no upstream tracking, retrying with -u origin {branch}");
+            run_git_env_checked(skills_dir, &["push", "-u", "origin", &branch], &env)?;
+        } else {
+            result?;
+        }
     }
 
     // Snapshot tags are lightweight (by design), so `--follow-tags` will not include them.
@@ -661,15 +664,12 @@ pub(crate) fn push_unlocked(skills_dir: &Path) -> Result<()> {
             .collect();
 
         if !missing_tag_refs.is_empty() {
-            let mut cmd = git_command();
-            cmd.arg("-C").arg(skills_dir).arg("push").arg("origin");
-            cmd.args(&missing_tag_refs);
-            cmd.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
             let pushed = missing_tag_refs.len();
-            let output = cmd.output().context("Failed to run git command")?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                let redacted = redact_urls_in_text(&stderr);
+            let mut owned: Vec<String> = vec!["push".to_string(), "origin".to_string()];
+            owned.extend(missing_tag_refs);
+            let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
+            if let Err(e) = run_git_env(skills_dir, &refs, &env) {
+                let redacted = redact_urls_in_text(&e.to_string());
                 log::warn!("git push: snapshot tag push failed: {redacted}");
                 anyhow::bail!("git command failed: {}", redacted);
             }
@@ -905,97 +905,22 @@ pub(crate) fn restore_snapshot_version_unlocked(skills_dir: &Path, point: &str) 
     }
 }
 
+/// Clone only into the freshly created, empty Join staging directory.
+/// The live library and its repository are preserved by sync_join.
 pub(crate) fn clone_into_unlocked(skills_dir: &Path, url: &str) -> Result<()> {
-    if skills_dir.join(".git").exists() {
-        anyhow::bail!("Skills directory is already a git repository");
+    if git2_engine::applies_to(url) {
+        return git2_engine::clone(url, skills_dir);
     }
-
-    // If skills dir has content, move it aside temporarily
-    let has_existing = skills_dir.exists()
-        && std::fs::read_dir(skills_dir)
-            .map(|mut d| d.next().is_some())
-            .unwrap_or(false);
-
-    let backup_dir = if has_existing {
-        let backup = skills_dir.with_file_name("skills-backup-before-clone");
-        if backup.exists() {
-            std::fs::remove_dir_all(&backup)?;
-        }
-        std::fs::rename(skills_dir, &backup)?;
-        Some(backup)
-    } else {
-        None
-    };
-
-    log::info!(
-        "git clone: cloning {} (existing_local_content={has_existing})",
-        redact_url(url)
-    );
-
-    // Clone
-    let clone_result: Result<()> = if git2_engine::applies_to(url) {
-        git2_engine::clone(url, skills_dir)
-    } else {
-        let env = git_credentials::credential_env_for_url(url);
-        let output = git_command()
-            .args(["-c", "init.defaultRefFormat=files", "clone"])
-            .env_remove("GIT_DEFAULT_REF_FORMAT")
-            .arg(url)
-            .arg(skills_dir)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .output();
-        match output {
-            Ok(o) if o.status.success() => Ok(()),
-            Ok(o) => {
-                let stderr = String::from_utf8_lossy(&o.stderr);
-                let detail = stderr.trim();
-                if detail.is_empty() {
-                    Err(anyhow::anyhow!(
-                        "git clone failed with exit code {}",
-                        o.status
-                    ))
-                } else {
-                    Err(anyhow::anyhow!(
-                        "git clone failed: {}",
-                        redact_urls_in_text(detail)
-                    ))
-                }
-            }
-            Err(e) => Err(anyhow::Error::new(e).context("Failed to spawn git clone")),
-        }
-    };
-
-    match clone_result {
-        Ok(()) => {
-            // Merge back any existing skills that don't conflict
-            if let Some(backup) = backup_dir {
-                merge_backup(&backup, skills_dir).with_context(|| {
-                    format!(
-                        "Failed to merge local backup into cloned repository. Backup kept at {}",
-                        backup.display()
-                    )
-                })?;
-                std::fs::remove_dir_all(&backup)?;
-            }
-            log::info!("git clone: done");
-            Ok(())
-        }
-        Err(e) => {
-            // Restore backup on failure. A partial git2 clone can leave a
-            // half-created target (system git cleans up after itself);
-            // clear it so a retry doesn't hit "already a git repository".
-            if let Some(backup) = backup_dir {
-                let _ = std::fs::remove_dir_all(skills_dir);
-                let _ = std::fs::rename(&backup, skills_dir);
-            } else if skills_dir.join(".git").exists() {
-                let _ = std::fs::remove_dir_all(skills_dir);
-            }
-            log::warn!("git clone: failed: {e:#}");
-            Err(e)
-        }
-    }
+    let env = git_credentials::credential_env_for_url(url);
+    let mut cmd = git_command();
+    cmd.args(NETWORK_ARGS)
+        .args(["-c", "init.defaultRefFormat=files", "clone", "--", url])
+        .arg(skills_dir)
+        .env_remove("GIT_DEFAULT_REF_FORMAT")
+        .envs(env);
+    run_network_command(cmd, "clone", NETWORK_TIMEOUT)
+        .map(|_| ())
+        .context("git clone failed")
 }
 
 /// Count distinct top-level directories touched by a `git status --porcelain`
@@ -1420,6 +1345,12 @@ fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 fn run_git_env(dir: &Path, args: &[&str], envs: &[(String, String)]) -> Result<String> {
+    // Network commands run under a killable wait: without it a wedged
+    // SSH/HTTPS session blocks forever, and every caller holding the
+    // central-repo lock wedges with it (the "repository is busy" storm).
+    if is_network_command(args) {
+        return run_git_env_killable(dir, args, envs, NETWORK_TIMEOUT);
+    }
     let output = git_command()
         .arg("-C")
         .arg(dir)
@@ -1427,7 +1358,89 @@ fn run_git_env(dir: &Path, args: &[&str], envs: &[(String, String)]) -> Result<S
         .envs(envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .output()
         .context("Failed to run git command")?;
+    check_git_output(&output)
+}
 
+// These flags bound slow HTTP transfers. Git ignores them for SSH.
+const NETWORK_ARGS: &[&str] = &[
+    "-c",
+    "http.lowSpeedLimit=1000",
+    "-c",
+    "http.lowSpeedTime=60",
+];
+
+fn run_git_env_killable(
+    dir: &Path,
+    args: &[&str],
+    envs: &[(String, String)],
+    timeout: Duration,
+) -> Result<String> {
+    let mut cmd = git_command();
+    cmd.arg("-C")
+        .arg(dir)
+        .args(NETWORK_ARGS)
+        .args(args)
+        .envs(envs.iter().map(|(k, v)| (k, v)));
+    run_network_command(cmd, args[0], timeout)
+}
+
+fn run_network_command(
+    mut cmd: std::process::Command,
+    operation: &str,
+    timeout: Duration,
+) -> Result<String> {
+    use std::process::Stdio;
+    let mut child = cmd
+        // Never let a remote ask for input: without this a credential or
+        // host-key prompt blocks reads on stdin forever, past any timeout.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Failed to run git command")?;
+
+    // Drain both pipes on threads so the child never blocks on a full pipe.
+    let (_stderr_rx, stderr_thread) =
+        super::git_fetcher::spawn_stderr_collector(child.stderr.take(), false);
+    let child_stdout = child.stdout.take();
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut stdout) = child_stdout {
+            let _ = stdout.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!("Failed to wait for git: {e:#}");
+            }
+            Ok(Some(status)) => {
+                let output = std::process::Output {
+                    status,
+                    stdout: stdout_thread.join().unwrap_or_default(),
+                    stderr: stderr_thread.join().unwrap_or_default().into_bytes(),
+                };
+                return check_git_output(&output);
+            }
+            Ok(None) => {
+                if Instant::now() > deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    anyhow::bail!("git {} timed out after {}s", operation, timeout.as_secs());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+fn check_git_output(output: &std::process::Output) -> Result<String> {
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     } else {
@@ -1485,43 +1498,6 @@ fn get_ahead_behind(dir: &Path) -> Result<(u32, u32)> {
     } else {
         Ok((0, 0))
     }
-}
-
-/// Merge backup directory contents into the cloned repo (non-conflicting files only).
-fn merge_backup(backup: &Path, target: &Path) -> Result<()> {
-    crate::core::sync_engine::ensure_dst_not_inside_src(backup, target)?;
-    let entries = std::fs::read_dir(backup)?;
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        let dest = target.join(&name);
-        if !dest.exists() && name != ".git" {
-            if entry.file_type()?.is_dir() {
-                copy_dir_all(&entry.path(), &dest)?;
-            } else {
-                std::fs::copy(entry.path(), &dest)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        // Skip symlinks to prevent following links outside the source directory
-        if ty.is_symlink() {
-            continue;
-        }
-        if ty.is_dir() {
-            copy_dir_all(&entry.path(), &dst.join(entry.file_name()))?;
-        } else {
-            std::fs::copy(entry.path(), dst.join(entry.file_name()))?;
-        }
-    }
-    Ok(())
 }
 
 fn redact_urls_in_text(text: &str) -> String {
@@ -1593,6 +1569,7 @@ fn parse_restored_from_tag_message(message: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     // ── redact_url ──
 
@@ -2517,5 +2494,77 @@ mod tests {
         );
         // And a follow-up sync is no longer blocked by an interrupted operation.
         ensure_no_interrupted_git_operation(&b).unwrap();
+    }
+    // ── is_network_command ──
+
+    #[test]
+    fn network_classifier_covers_remote_subcommands() {
+        for args in [
+            &["fetch", "origin", "main"][..],
+            &["push"][..],
+            &["pull"][..],
+            &["ls-remote", "--heads", "origin"][..],
+            &["clone", "url", "dst"][..],
+        ] {
+            assert!(
+                is_network_command(args),
+                "{args:?} must take the killable path"
+            );
+        }
+    }
+
+    #[test]
+    fn network_classifier_leaves_local_commands_alone() {
+        for args in [
+            &["status", "--porcelain"][..],
+            &["rev-parse", "HEAD"][..],
+            &["commit", "-m", "x"][..],
+            &["--version"][..],
+            &[][..],
+        ] {
+            assert!(
+                !is_network_command(args),
+                "{args:?} must keep plain output()"
+            );
+        }
+    }
+
+    /// A stalled remote must fail via the runner's own deadline, in seconds
+    /// — not via git's HTTP low-speed abort (~60s). A loopback listener that
+    /// accepts and never answers stalls the connection deterministically on
+    /// every OS — unlike TEST-NET-1, where Windows fails fast with "Could
+    /// not connect" and never reaches the kill path. No assertion on error
+    /// text: any failure within the bound proves the wait is bounded.
+    ///
+    /// The short `timeout` is the point: with low-speed abort at ~60s, only
+    /// the killable runner can fail a 5s wait, so a fast failure proves the
+    /// deadline path is reached (reviewer point 2). Production calls go
+    /// through `run_git_env_killable` with `NETWORK_TIMEOUT` (300s).
+    #[test]
+    fn network_command_against_a_stalled_remote_is_bounded() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // A listening socket completes the handshake without accepting or
+        // responding. Dropping it at test end releases the connection.
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("http://127.0.0.1:{port}/black-hole.git");
+        let timeout = std::time::Duration::from_secs(5);
+        let start = std::time::Instant::now();
+        let _ = run_git_env_killable(
+            dir.path(),
+            &["ls-remote", &url],
+            &[("NO_PROXY".to_string(), "127.0.0.1".to_string())],
+            timeout,
+        )
+        .expect_err("a stalled remote must fail");
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= timeout,
+            "must have waited out the deadline, not failed fast: {elapsed:?}"
+        );
+        assert!(
+            elapsed < timeout + std::time::Duration::from_secs(30),
+            "killable wait overran: {elapsed:?}"
+        );
     }
 }

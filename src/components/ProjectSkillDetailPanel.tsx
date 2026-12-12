@@ -60,6 +60,7 @@ export function ProjectSkillDetailPanel({
       key: target.key,
       displayName: target.display_name,
       enabled: Boolean(variant),
+      deployed: Boolean(variant),
       isAvailable: target.installed && target.enabled,
       disabled: locked || (!variant && (!target.installed || !target.enabled)),
       badgeLabel: locked
@@ -156,6 +157,7 @@ export function ProjectSkillDetailPanel({
       )}
 
       <AgentToggleSection
+        showPendingSync={false}
         items={toggleItems}
         togglingKey={togglingAgent}
         onToggle={onToggleAgent}

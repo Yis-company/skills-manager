@@ -132,6 +132,13 @@ pub(crate) fn run_adopt(
         }
     }
 
+    if git_url.is_some() && candidates.len() != 1 {
+        bail!(
+            "--git-url requires exactly one adoptable skill, found {}",
+            candidates.len()
+        );
+    }
+
     if dry_run {
         return Ok(AdoptReport {
             ok: true,
@@ -140,13 +147,6 @@ pub(crate) fn run_adopt(
             candidates,
             skipped,
         });
-    }
-
-    if git_url.is_some() && candidates.len() != 1 {
-        bail!(
-            "--git-url requires exactly one adoptable skill, found {}",
-            candidates.len()
-        );
     }
 
     let mut adopted = Vec::new();

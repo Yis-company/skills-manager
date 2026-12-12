@@ -27,6 +27,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import { AgentIcon } from "../../components/AgentIcon";
+import { AgentIconPicker } from "../../components/AgentIconPicker";
 import { HostBadge } from "../../components/HostBadge";
 import { SortableItem } from "../../components/SortableItem";
 import { ToggleSwitch } from "../../components/ToggleSwitch";
@@ -98,6 +99,8 @@ export function AgentsSection() {
   const [editingProjectPathValue, setEditingProjectPathValue] = useState("");
   // Custom agent dialog
   const [showAddCustom, setShowAddCustom] = useState(false);
+  const [customIcon, setCustomIcon] = useState<null | string>(null);
+  const [editingIcon, setEditingIcon] = useState<null | string>(null);
   const [customName, setCustomName] = useState("");
   const [customPath, setCustomPath] = useState("");
   const [customProjectPath, setCustomProjectPath] = useState("");
@@ -193,11 +196,18 @@ export function AgentsSection() {
     setAddingCustom(true);
 
     try {
-      await api.addCustomTool(trimKey, trimName, trimPath, trimProjectPath || undefined);
+      await api.addCustomTool(
+        trimKey,
+        trimName,
+        trimPath,
+        trimProjectPath || undefined,
+        customIcon,
+      );
       await refreshTools();
       toast.success(t("settings.customAgentAdded"));
       setShowAddCustom(false);
       setCustomName("");
+      setCustomIcon(null);
       setCustomPath("");
       setCustomProjectPath("");
     } catch (e) {
@@ -328,12 +338,27 @@ export function AgentsSection() {
     >
       <div className="flex items-start gap-2.5">
         {dragHandle}
-        <AgentIcon
-          agentKey={agent.key}
-          displayName={agent.display_name}
-          className="mt-px h-6 w-6 shrink-0 rounded-md"
-        />
-
+        {agent.is_custom ? (
+          <button
+            type="button"
+            title={t("settings.changeAgentIcon")}
+            aria-expanded={editingIcon === agent.key}
+            onClick={() => setEditingIcon(editingIcon === agent.key ? null : agent.key)}
+          >
+            {" "}
+            <AgentIcon
+              agentKey={agent.key}
+              displayName={agent.display_name}
+              className="mt-px h-6 w-6 shrink-0 rounded-md"
+            />
+          </button>
+        ) : (
+          <AgentIcon
+            agentKey={agent.key}
+            displayName={agent.display_name}
+            className="mt-px h-6 w-6 shrink-0 rounded-md"
+          />
+        )}{" "}
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <h3
@@ -370,7 +395,6 @@ export function AgentsSection() {
             )}
           </div>
         </div>
-
         {agent.is_custom && (
           <button
             onClick={() => handleRemoveCustomAgent(agent.key, agent.display_name)}
@@ -380,7 +404,6 @@ export function AgentsSection() {
             <Trash2 className="h-3 w-3" />
           </button>
         )}
-
         <ToggleSwitch
           className="mt-0.5"
           checked={agent.installed && agent.enabled}
@@ -396,7 +419,22 @@ export function AgentsSection() {
           }
         />
       </div>
+      {editingIcon === agent.key && (
+        <AgentIconPicker
+          value={agent.icon ?? null}
+          noneLabel={t("settings.noIcon")}
+          onChange={async (icon) => {
+            setEditingIcon(null);
 
+            try {
+              await api.setCustomToolIcon(agent.key, icon);
+              await refreshTools();
+            } catch (error) {
+              toast.error(getErrorMessage(error, t("common.error")));
+            }
+          }}
+        />
+      )}
       <div className="space-y-1">
         {/* Global skills path */}
         {editingPathKey === agent.key ? (
@@ -647,6 +685,12 @@ export function AgentsSection() {
             />
             <p className="mt-1 text-[12px] text-muted">{t("settings.projectSkillsPathDesc")}</p>
           </div>
+          <AgentIconPicker
+            value={customIcon}
+            onChange={setCustomIcon}
+            label={t("settings.agentIcon")}
+            noneLabel={t("settings.noIcon")}
+          />
           <div className="flex justify-end">
             <button
               onClick={handleAddCustomAgent}

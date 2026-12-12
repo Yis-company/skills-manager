@@ -1,12 +1,4 @@
-import {
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  CircleSlash,
-  Loader2,
-  Search,
-  X,
-} from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, Loader2, Search, X } from "lucide-react";
 import { type MouseEvent, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -14,15 +6,20 @@ import { toast } from "sonner";
 
 import { useModalFocus } from "../hooks/useModalFocus";
 import { getErrorMessage } from "../lib/error";
+import { countHiddenSelected } from "../lib/selectionVisibility";
+import { channelLabel, channelsForSkills } from "../lib/skillChannels";
 import { classifySkill, type PickerContext, targetsToInstall } from "../lib/skillPickerStatus";
-import { getTagActiveColor, getTagColor, UNTAGGED_FILTER } from "../lib/skillTags";
+import { normalizeSkillSearch, skillSearchMatches } from "../lib/skillSearch";
+import { getSkillSourceInfo, sourceCandidates } from "../lib/skillSource";
+import { UNTAGGED_FILTER } from "../lib/skillTags";
 import * as api from "../lib/tauri";
 import type { ManagedSkill, ProjectAgentTarget } from "../lib/tauri";
 import { cn } from "../utils";
 import { AgentIcon } from "./AgentIcon";
+import { ChannelPills } from "./ChannelPills";
 import { SkillPickerRow } from "./SkillPickerRow";
-
-const SOURCE_PRIORITY = ["local", "import", "git", "skillssh"];
+import { SourcePicker } from "./SourcePicker";
+import { TagFilterPills } from "./TagFilterPills";
 
 const VISIBLE_TARGET_ICON_LIMIT = 5;
 
@@ -158,41 +155,17 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
     return Array.from(tags).sort((a, b) => a.localeCompare(b));
   }, [managedSkills]);
 
-  const sourceTypes = useMemo(() => {
-    const present = new Set(managedSkills.map((s) => s.source_type).filter(Boolean));
-
-    return [
-      ...SOURCE_PRIORITY.filter((s) => present.has(s)),
-      ...Array.from(present)
-        .filter((s) => !SOURCE_PRIORITY.includes(s))
-        .sort(),
-    ];
-  }, [managedSkills]);
-
-  const sourceLabel = useCallback(
-    (source: string) => {
-      if (SOURCE_PRIORITY.includes(source)) {
-        return t(`mySkills.sourceFilter.${source}`);
-      }
-
-      return source;
-    },
-    [t],
-  );
+  const [sourceSelection, setSourceSelection] = useState<Set<string>>(new Set());
+  const sourceTypes = useMemo(() => channelsForSkills(managedSkills), [managedSkills]);
+  const sourceLabel = useCallback((key: string) => channelLabel(t, key), [t]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = normalizeSkillSearch(search);
     const hasUntagged = tagFilters.has(UNTAGGED_FILTER);
     const tagSelected = tagFilters.size > 0;
 
     return managedSkills.filter((skill) => {
-      if (q) {
-        const matches =
-          skill.name.toLowerCase().includes(q) ||
-          (skill.description || "").toLowerCase().includes(q);
-
-        if (!matches) return false;
-      }
+      if (!skillSearchMatches(q, [skill.name, skill.description])) return false;
 
       if (sourceFilters.size > 0 && !sourceFilters.has(skill.source_type)) return false;
 
@@ -207,11 +180,30 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
     });
   }, [managedSkills, search, sourceFilters, tagFilters]);
 
+  const candidates = useMemo(() => sourceCandidates(filtered), [filtered]);
+
+  const visible = useMemo(
+    () =>
+      sourceSelection.size
+        ? filtered.filter((skill) => sourceSelection.has(getSkillSourceInfo(skill).key))
+        : filtered,
+    [sourceSelection, filtered],
+  );
+
+  const hiddenCount = useMemo(
+    () =>
+      countHiddenSelected(
+        selectedIds,
+        visible.map((skill) => skill.id),
+      ),
+    [selectedIds, visible],
+  );
+
   // Sort: available first, then installed/conflict/unavailable (greyed out at bottom)
   const ordered = useMemo(() => {
     const statusOrder = { available: 0, conflict: 1, installed: 2, unavailable: 3 } as const;
 
-    return [...filtered].sort((a, b) => {
+    return [...visible].sort((a, b) => {
       const sa = classifySkill(a, ctx);
       const sb = classifySkill(b, ctx);
 
@@ -219,7 +211,7 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
 
       return a.name.localeCompare(b.name);
     });
-  }, [filtered, ctx]);
+  }, [visible, ctx]);
 
   // IDs of skills the user can add (status "available") in the current filtered view.
   const availableIds = useMemo(
@@ -666,76 +658,28 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
             />
           </div>
 
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <ChannelPills
+              channels={sourceTypes}
+              selected={sourceFilters}
+              onToggle={toggleSourceFilter}
+            />
+            <SourcePicker
+              candidates={candidates}
+              selected={sourceSelection}
+              onChange={setSourceSelection}
+            />
+          </div>
           {(allTags.length > 0 || skillsHaveUntagged) && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-[12px] text-muted">{t("mySkills.tags.filter")}</span>
-              <button
-                onClick={() => setTagFilters(new Set())}
-                className={cn(
-                  "rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
-                  tagFilters.size === 0
-                    ? "bg-accent text-white dark:bg-accent dark:text-white"
-                    : "bg-surface-hover text-muted hover:text-secondary",
-                )}
-              >
-                {t("mySkills.tags.allTags")}
-              </button>
-              {skillsHaveUntagged && (
-                <button
-                  onClick={() => toggleTagFilter(UNTAGGED_FILTER)}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
-                    tagFilters.has(UNTAGGED_FILTER)
-                      ? "bg-surface-active text-primary"
-                      : "border border-dashed border-border text-muted hover:text-secondary",
-                  )}
-                  title={t("mySkills.tags.untagged")}
-                >
-                  <CircleSlash className="h-3 w-3" />
-                  {t("mySkills.tags.untagged")}
-                </button>
-              )}
-              {allTags.map((tag) => {
-                const active = tagFilters.has(tag);
-
-                return (
-                  <button
-                    key={tag}
-                    onClick={() => toggleTagFilter(tag)}
-                    className={cn(
-                      "rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
-                      active ? getTagActiveColor(tag, allTags) : getTagColor(tag, allTags),
-                    )}
-                  >
-                    {tag}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {sourceTypes.length > 1 && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-[12px] text-muted">{t("mySkills.sourceType")}</span>
-              {sourceTypes.map((source) => {
-                const active = sourceFilters.has(source);
-
-                return (
-                  <button
-                    key={source}
-                    onClick={() => toggleSourceFilter(source)}
-                    className={cn(
-                      "rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors",
-                      active
-                        ? "bg-accent text-white dark:bg-accent dark:text-white"
-                        : "bg-surface-hover text-muted hover:text-secondary",
-                    )}
-                  >
-                    {sourceLabel(source)}
-                  </button>
-                );
-              })}
-            </div>
+            <TagFilterPills
+              className="mt-2"
+              tags={allTags}
+              selected={tagFilters}
+              hasUntagged={skillsHaveUntagged}
+              label={t("mySkills.tags.filter")}
+              onToggle={toggleTagFilter}
+              onClear={() => setTagFilters(new Set())}
+            />
           )}
         </div>
 
@@ -773,6 +717,7 @@ function AddSkillsSheetBody({ onClose, target, managedSkills, onInstalled }: Pro
               {selectableSelected.length > 0
                 ? t("addFromLibrary.selectedCount", { count: selectableSelected.length })
                 : t("addFromLibrary.shiftHint")}
+              {hiddenCount > 0 && ` ${t("addFromLibrary.hiddenByFilters", { count: hiddenCount })}`}
             </span>
             <button
               type="button"

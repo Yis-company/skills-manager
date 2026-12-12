@@ -54,14 +54,14 @@ test("project removal rechecks an edited copy and allows cancelling or confirmin
   const detail = page.getByRole("dialog", { name: "alpha", exact: true });
   await expect(detail).toBeVisible();
   await backend.patch({ projectSkills: { p1: [{ ...copy, sync_status: "project_newer" }] } });
-  await detail.getByRole("button", { name: "Claude Code", exact: true }).click();
+  await detail.getByRole("switch", { name: "Claude Code", exact: true }).click();
   const confirmation = page.getByRole("dialog", { name: "Remove copies with local changes?" });
   await expect(confirmation).toBeVisible();
   expect(await backend.calls("delete_project_skill")).toEqual([]);
   await page.keyboard.press("Escape");
   await expect(confirmation).toHaveCount(0);
   await expect(detail).toBeVisible();
-  await detail.getByRole("button", { name: "Claude Code", exact: true }).click();
+  await detail.getByRole("switch", { name: "Claude Code", exact: true }).click();
   await confirmation.getByRole("button", { name: "Delete", exact: true }).click();
   await expect
     .poll(() => backend.calls("delete_project_skill"))

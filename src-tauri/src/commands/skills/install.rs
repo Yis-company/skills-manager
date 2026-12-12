@@ -1,6 +1,7 @@
 //! Installing skills from a local path, git or skills.sh, including the git preview flow.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use tauri::State;
 
 use super::types::{CancelRegistrationGuard, GitPreviewResult, GitSkillPreview, SkillInstallItem};
@@ -14,11 +15,12 @@ use crate::core::{
     repo_lock::RepoLock,
     scanner,
     skill_install::{
-        resolve_skill_dir, resolve_skillssh_install_target, store_installed_skill_unlocked,
-        InstallSourceMetadata,
+        install_site_skill_dir, resolve_skill_dir, resolve_skillssh_install_target,
+        store_installed_skill_unlocked, InstallSourceMetadata,
     },
     skill_metadata::{self, is_valid_skill_dir},
     skill_store::SkillStore,
+    well_known,
 };
 
 /// Append an audit log entry summarising an install attempt.
@@ -36,12 +38,18 @@ pub(super) fn log_install_outcome(
     store.log_audit(draft);
 }
 
+#[derive(Debug, serde::Serialize)]
+pub struct InstallLocalResult {
+    pub skill_id: String,
+    pub name: String,
+}
+
 #[tauri::command]
 pub async fn install_local(
     source_path: String,
     name: Option<String>,
     ctx: State<'_, HostCtx>,
-) -> Result<(), AppError> {
+) -> Result<InstallLocalResult, AppError> {
     let ctx = ctx.inner().clone();
     tauri::async_runtime::spawn_blocking(move || install_local_core(&ctx, source_path, name))
         .await?
@@ -51,7 +59,7 @@ pub fn install_local_core(
     ctx: &HostCtx,
     source_path: String,
     name: Option<String>,
-) -> Result<(), AppError> {
+) -> Result<InstallLocalResult, AppError> {
     let store = ctx.store.clone();
     let outcome = (|| -> Result<(String, String), AppError> {
         let path = PathBuf::from(&source_path);
@@ -74,7 +82,44 @@ pub fn install_local_core(
         Ok((skill_id, skill_name))
     })();
     log_install_outcome(&store, "local", outcome.as_ref());
-    outcome.map(|_| ())
+    outcome.map(|(skill_id, name)| InstallLocalResult { skill_id, name })
+}
+
+/// Install a skill a website publishes itself (skills.sh `/site/<domain>/<skill>`).
+/// It is a snapshot: there is no repository to check for updates against.
+fn install_site_skill(
+    store: &SkillStore,
+    site_url: &str,
+    name: Option<&str>,
+    proxy_url: Option<&str>,
+    emit_progress: &dyn Fn(&str),
+    cancel: &AtomicBool,
+) -> Result<(String, String), AppError> {
+    emit_progress("cloning");
+    let downloaded =
+        well_known::download_site_skill(site_url, proxy_url).map_err(AppError::network)?;
+    let result = (|| -> Result<(String, String), AppError> {
+        emit_progress("installing");
+        let _lock = RepoLock::acquire_foreground("install website skill").map_err(AppError::db)?;
+        // Checked once the lock is held, right before anything is written: the
+        // download is not interruptible and the lock can take a while, and a
+        // cancel during either must still leave the library untouched.
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(AppError::cancelled("Installation cancelled by user"));
+        }
+        let (skill_id, result) = install_site_skill_dir(
+            store,
+            site_url,
+            &downloaded.skill_dir,
+            name,
+            &downloaded.resolved_url,
+            downloaded.revision.clone(),
+            None,
+        )?;
+        Ok((skill_id, result.name))
+    })();
+    well_known::cleanup_temp(&downloaded.temp_dir);
+    result
 }
 
 #[tauri::command]
@@ -110,6 +155,16 @@ pub fn install_git_core(
     };
 
     let outcome = (|| -> Result<(String, String), AppError> {
+        if well_known::is_site_ref(&repo_url) {
+            return install_site_skill(
+                &store,
+                &repo_url,
+                name.as_deref(),
+                proxy_url.as_deref(),
+                &emit_progress,
+                &cancel,
+            );
+        }
         git_fetcher::validate_git_url(&repo_url).map_err(AppError::git)?;
         emit_progress("cloning");
         let parsed = git_fetcher::parse_git_source_resolved(&repo_url, proxy_url.as_deref());
@@ -203,6 +258,17 @@ pub fn install_from_skillssh_core(
     };
 
     let outcome = (|| -> Result<(String, String), AppError> {
+        if !source.contains('/') {
+            let site_url = format!("https://skills.sh/site/{source}/{skill_id}");
+            return install_site_skill(
+                &store,
+                &site_url,
+                None,
+                proxy_url.as_deref(),
+                &emit_progress,
+                &cancel,
+            );
+        }
         emit_progress("cloning");
         let repo_url = format!("https://github.com/{}.git", source);
         let events_for_progress = ctx.events.clone();
@@ -316,36 +382,53 @@ fn preview_git_install_with(
         }),
     );
 
-    let parsed = git_fetcher::parse_git_source_resolved(&repo_url, proxy_url.as_deref());
-    let events_for_progress = ctx.events.clone();
-    let url_for_progress = repo_url.clone();
-    let progress_cb: git_fetcher::ProgressCallback = Box::new(move |msg: &str| {
-        events_for_progress.emit(
-            "install-progress",
-            serde_json::json!({
-                "skill_id": url_for_progress,
-                "phase": "cloning",
-                "detail": msg,
-            }),
+    let (temp_dir, subpath, site_metadata) = if let Ok(site) = well_known::parse_site_ref(&repo_url)
+    {
+        let downloaded = well_known::download_site_skill(&repo_url, proxy_url.as_deref())
+            .map_err(AppError::network)?;
+        let subpath = git_fetcher::relative_subpath(&downloaded.temp_dir, &downloaded.skill_dir);
+        let metadata = InstallSourceMetadata::website(
+            site.canonical_url(),
+            downloaded.resolved_url,
+            downloaded.revision,
         );
-    });
-    let clone = if wait {
-        git_fetcher::clone_repo_ref_scoped
+        (downloaded.temp_dir, subpath, Some(metadata))
     } else {
-        git_fetcher::try_clone_repo_ref_scoped
-    };
-    let temp_dir = clone(
-        &parsed.clone_url,
-        parsed.branch.as_deref(),
-        parsed.subpath.as_deref(),
-        Some(&cancel),
-        proxy_url.as_deref(),
-        Some(progress_cb),
-    )
-    .map_err(AppError::classify_git_error)?;
+        let parsed = git_fetcher::parse_git_source_resolved(&repo_url, proxy_url.as_deref());
+        let events_for_progress = ctx.events.clone();
+        let url_for_progress = repo_url.clone();
+        let progress_cb: git_fetcher::ProgressCallback = Box::new(move |msg: &str| {
+            events_for_progress.emit(
+                "install-progress",
+                serde_json::json!({
+                    "skill_id": url_for_progress,
+                    "phase": "cloning",
+                    "detail": msg,
+                }),
+            );
+        });
+        let clone = if wait {
+            git_fetcher::clone_repo_ref_scoped
+        } else {
+            git_fetcher::try_clone_repo_ref_scoped
+        };
+        let temp_dir = clone(
+            &parsed.clone_url,
+            parsed.branch.as_deref(),
+            parsed.subpath.as_deref(),
+            Some(&cancel),
+            proxy_url.as_deref(),
+            Some(progress_cb),
+        )
+        .map_err(AppError::classify_git_error)?;
 
+        (temp_dir, parsed.subpath, None)
+    };
     let build_preview = || -> Result<GitPreviewResult, AppError> {
-        let skill_dir = resolve_skill_dir(&temp_dir, parsed.subpath.as_deref(), None)?;
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(AppError::cancelled("Installation cancelled by user"));
+        }
+        let skill_dir = resolve_skill_dir(&temp_dir, subpath.as_deref(), None)?;
         let dirs = collect_git_skill_dirs(&skill_dir);
 
         let skills: Vec<GitSkillPreview> = dirs
@@ -372,6 +455,7 @@ fn preview_git_install_with(
         Ok(GitPreviewResult {
             temp_dir: temp_dir.to_string_lossy().to_string(),
             skills,
+            site_metadata,
         })
     };
 
@@ -403,6 +487,38 @@ pub fn confirm_git_install_core(
 ) -> Result<(), AppError> {
     let store = ctx.store.clone();
     let proxy_url = store.proxy_url();
+    if well_known::is_site_ref(&repo_url) {
+        let temp_path = validate_clone_temp_path(&temp_dir)?;
+        let result: Result<(), AppError> = (|| {
+            if items.is_empty() {
+                return Ok(());
+            }
+            let skill_dir = well_known::skill_dir_from_temp(&temp_path)
+                .map_err(|error| AppError::invalid_input(error.to_string()))?;
+            let all_dirs = collect_git_skill_dirs(&skill_dir);
+            let _lock = RepoLock::acquire_foreground("confirm website skill install")
+                .map_err(AppError::db)?;
+            for dir in &all_dirs {
+                let rel_key = skill_rel_key(&skill_dir, dir);
+                let item = match items.iter().find(|item| item.rel_path == rel_key) {
+                    Some(item) => item,
+                    None => continue,
+                };
+                install_site_skill_dir(
+                    &store,
+                    &repo_url,
+                    dir,
+                    Some(item.name.as_str()),
+                    &repo_url,
+                    None,
+                    None,
+                )?;
+            }
+            Ok(())
+        })();
+        well_known::cleanup_temp(&temp_path);
+        return result;
+    }
     let temp_path = validate_clone_temp_path(&temp_dir)?;
 
     let result: Result<(), AppError> = (|| {
@@ -513,7 +629,9 @@ pub fn validate_clone_temp_path(temp_dir: &str) -> Result<PathBuf, AppError> {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        if dir_name_str.starts_with(git_fetcher::CLONE_TEMP_PREFIX) {
+        if dir_name_str.starts_with(git_fetcher::CLONE_TEMP_PREFIX)
+            || dir_name_str.starts_with(well_known::TEMP_DIR_PREFIX)
+        {
             return Ok(temp_path);
         }
     }

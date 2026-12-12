@@ -1,4 +1,4 @@
-import { Loader2, Plus, RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
+import { Loader2, Plus, RotateCcw, X } from "lucide-react";
 import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -11,6 +11,7 @@ import { cn } from "../utils";
 import { CardActionMenu } from "./CardActionMenu";
 import { CreatorBadge } from "./CreatorBadge";
 import {
+  librarySkillActions,
   type LibrarySkillItemProps,
   refreshLabel,
   renderDragHandle,
@@ -33,42 +34,44 @@ interface LibrarySkillCardProps extends LibrarySkillItemProps {
 }
 
 /** A skill in the library's grid view. */
-export function LibrarySkillCard({
-  skill,
-  displayName,
-  hideCreator,
-  enabledInPreset,
-  hasViewedPreset,
-  viewedPresetName,
-  tools,
-  allTags,
-  isMultiSelect,
-  selected,
-  canDrag,
-  deleting,
-  hasConflict,
-  checking,
-  updating,
-  menuOpen,
-  pendingTool,
-  onToggleSelect,
-  onOpenDetail,
-  onOpenBackup,
-  onMenuSkillChange,
-  onCheckUpdate,
-  onRefresh,
-  onRelinkSource,
-  onDetachSource,
-  onDelete,
-  onTogglePreset,
-  onToggleTarget,
-  tagEditing,
-  tagInput,
-  onTagInputChange,
-  onTagEditSkillChange,
-  onAddTag,
-  onRemoveTag,
-}: LibrarySkillCardProps) {
+export function LibrarySkillCard(props: LibrarySkillCardProps) {
+  const {
+    skill,
+    displayName,
+    hideCreator,
+    enabledInPreset,
+    hasViewedPreset,
+    viewedPresetName,
+    tools,
+    allTags,
+    isMultiSelect,
+    selected,
+    canDrag,
+    deleting,
+    hasConflict,
+
+    updating,
+    menuOpen,
+    pendingTool,
+    onToggleSelect,
+    onOpenDetail,
+    onOpenBackup,
+    onMenuSkillChange,
+
+    onRefresh,
+    onRelinkSource,
+    onDetachSource,
+
+    onTogglePreset,
+    onToggleTarget,
+    tagEditing,
+    tagInput,
+    onTagInputChange,
+    onTagEditSkillChange,
+    onAddTag,
+    onRemoveTag,
+  } = props;
+
   const { t } = useTranslation();
   const tagInputRef = useRef<HTMLInputElement>(null);
   const badge = statusBadge(skill, t);
@@ -178,37 +181,7 @@ export function LibrarySkillCard({
                       ? "opacity-100"
                       : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
                   )}
-                  actions={[
-                    {
-                      key: "check",
-                      label: t("mySkills.updateActions.check"),
-                      icon: <RefreshCw className={cn("h-3.5 w-3.5", checking && "animate-spin")} />,
-                      disabled: checking,
-                      onSelect: () => onCheckUpdate(skill),
-                    },
-                    ...(canRefreshSkill(skill)
-                      ? [
-                          {
-                            key: "refresh",
-                            label: refreshLabel(skill, t),
-                            icon: (
-                              <RotateCcw
-                                className={cn("h-3.5 w-3.5", updating && "animate-spin")}
-                              />
-                            ),
-                            disabled: updating,
-                            onSelect: () => onRefresh(skill),
-                          },
-                        ]
-                      : []),
-                    {
-                      key: "delete",
-                      label: t("common.delete"),
-                      icon: <Trash2 className="h-3.5 w-3.5" />,
-                      danger: true,
-                      onSelect: () => onDelete(skill),
-                    },
-                  ]}
+                  actions={librarySkillActions(props, t)}
                 />
                 <ToggleSwitch
                   checked={enabledInPreset}

@@ -1,7 +1,9 @@
 import type { TFunction } from "i18next";
-import { Globe, GripVertical, HardDrive } from "lucide-react";
+import { Globe, GripVertical, HardDrive, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 
+import { canRefreshSkill } from "../lib/librarySkillQuery";
 import type { ManagedSkill, ToolInfo } from "../lib/tauri";
+import { cn } from "../utils";
 import { GithubIcon } from "./GithubIcon";
 import type { SortableHandleProps } from "./SortableItem";
 
@@ -67,6 +69,12 @@ export const statusBadge = (skill: ManagedSkill, t: TFunction) => {
     };
   }
 
+  if (skill.update_status === "source_gone")
+    return {
+      label: t("mySkills.updateStatus.sourceGone"),
+      className: "bg-surface-active text-muted",
+    };
+
   if (skill.update_status === "source_missing") {
     return {
       label: t("mySkills.updateStatus.sourceMissing"),
@@ -95,3 +103,36 @@ export const renderDragHandle = (handleProps: SortableHandleProps, title: string
     <GripVertical className="h-4 w-4" />
   </button>
 );
+
+export function librarySkillActions(
+  { skill, checking, updating, onCheckUpdate, onRefresh, onDelete }: LibrarySkillItemProps,
+  t: TFunction,
+) {
+  return [
+    {
+      key: "check",
+      label: t("mySkills.updateActions.check"),
+      icon: <RefreshCw className={cn("h-3.5 w-3.5", checking && "animate-spin")} />,
+      disabled: checking,
+      onSelect: () => onCheckUpdate(skill),
+    },
+    ...(canRefreshSkill(skill)
+      ? [
+          {
+            key: "refresh",
+            label: refreshLabel(skill, t),
+            icon: <RotateCcw className={cn("h-3.5 w-3.5", updating && "animate-spin")} />,
+            disabled: updating,
+            onSelect: () => onRefresh(skill),
+          },
+        ]
+      : []),
+    {
+      key: "delete",
+      label: t("common.delete"),
+      icon: <Trash2 className="h-3.5 w-3.5" />,
+      danger: true,
+      onSelect: () => onDelete(skill),
+    },
+  ];
+}

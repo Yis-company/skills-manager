@@ -461,8 +461,21 @@ mod tests {
         conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
 
         run_migrations(&conn).unwrap();
-        // Running again should be a no-op
+        conn.execute_batch(
+            "INSERT INTO remote_hosts (id, name, ssh_target, created_at) VALUES ('h', 'Host', 'dev', 1);
+             INSERT INTO projects (id, name, path, deploy_mode) VALUES ('p', 'Project', '/tmp/p', 'copy');",
+        )
+        .unwrap();
         run_migrations(&conn).unwrap();
+        let preserved: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM remote_hosts WHERE id='h' AND ssh_target='dev')
+                    AND EXISTS(SELECT 1 FROM projects WHERE id='p' AND deploy_mode='copy')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(preserved);
 
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))

@@ -7,7 +7,9 @@ mod crud;
 mod deploy_mode;
 mod fs_safety;
 mod git;
+mod planning;
 mod query;
+pub use planning::*;
 mod skill_state;
 #[cfg(test)]
 mod test_fixtures;

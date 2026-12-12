@@ -24,7 +24,7 @@ use super::skill_store::SkillStore;
 use super::sync_metadata::{
     self, AgentMetaFile, ScenarioMetaFile, ScenarioSkillMetaFile, SkillMetaFile,
 };
-use super::{central_repo, content_hash, git_backup, git_credentials, resource_store, sync_apply};
+use super::{central_repo, git_backup, git_credentials, resource_store, sync_apply};
 
 /// Folder name prefix of a pre-join copy, under the base folder.
 const COPY_PREFIX: &str = "pre-sync-";
@@ -58,10 +58,41 @@ pub fn preview(store: &SkillStore, url: &str) -> Result<JoinPreview, AppError> {
     let skills_dir = central_repo::skills_dir();
     git_backup::with_repo_lock("preview join", || {
         sync_metadata::write_all_from_db_unlocked(store)?;
-        let clone = TempClone::fetch(url)?;
-        Ok(plan(store, &skills_dir, &clone.0).preview)
+        let clone = with_url_credentials(url.trim(), false, fetch)?;
+        Ok(plan(store, &skills_dir, clone.path()).preview)
     })
     .map_err(git_error)
+}
+
+/// Pass only a credential-free URL to Git and the settings store. Restore
+/// the previous credential after a preview or a failed operation.
+pub(crate) fn with_url_credentials<T>(
+    url: &str,
+    save_on_success: bool,
+    op: impl FnOnce(&str) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let Some((cred, sanitized)) = git_credentials::split_credentials_from_url(url) else {
+        return op(url);
+    };
+    let host = git_credentials::https_host(&sanitized)
+        .context("the credentials in this URL cannot be stored safely")?;
+    let previous = git_credentials::load_credential(&host)
+        .context("could not read the system keychain, so nothing was changed")?;
+    git_credentials::store_credential(&host, &cred).context(
+        "could not save the URL's credentials to the system keychain, so nothing was changed; \
+         use the URL without credentials, or connect Sync in the app",
+    )?;
+    let result = op(&sanitized);
+    if !save_on_success || result.is_err() {
+        let restored = match &previous {
+            Some(previous) => git_credentials::store_credential(&host, previous),
+            None => git_credentials::delete_credential(&host),
+        };
+        if let Err(e) = restored {
+            log::warn!("git credentials: failed to restore the previous credential: {e:#}");
+        }
+    }
+    result
 }
 
 /// Join the Sync remote at `url`.
@@ -69,43 +100,48 @@ pub fn join(ctx: &HostCtx, url: &str) -> Result<JoinPreview, AppError> {
     let store = &ctx.store;
     let skills_dir = central_repo::skills_dir();
     let preview = git_backup::with_repo_lock("join sync", || {
-        sync_metadata::write_all_from_db_unlocked(store)?;
-        save_pre_join_copy(store, &skills_dir)?;
-        let clone = TempClone::fetch(url)?;
-        let plan = plan(store, &skills_dir, &clone.0);
-        let host = effective_device_name(store);
-        let before = sync_apply::capture(store);
-        if plan.preview.remote_empty {
-            // This host starts Sync.
-            if !skills_dir.join(".git").exists() {
-                git_backup::init_repo_unlocked(&skills_dir, &host)?;
+        with_url_credentials(url.trim(), true, |url| {
+            sync_metadata::write_all_from_db_unlocked(store)?;
+            let clone = fetch(url)?;
+            save_pre_join_copy(store, &skills_dir)?;
+            let plan = plan(store, &skills_dir, clone.path());
+            let host = effective_device_name(store);
+            let before = sync_apply::capture(store);
+            if plan.preview.remote_empty {
+                // This host starts Sync.
+                if !skills_dir.join(".git").exists() {
+                    git_backup::init_repo_unlocked(&skills_dir, &host)?;
+                }
+                git_backup::set_remote_unlocked(&skills_dir, url)?;
+                git_backup::commit_changes_unlocked(&skills_dir, &format!("Joined from {host}"))?;
+            } else {
+                if !plan.preview.local_empty {
+                    add_extras(&plan, &skills_dir, clone.path())?;
+                    git_backup::configure_device_identity(clone.path(), &host)?;
+                    git_backup::commit_changes_unlocked(
+                        clone.path(),
+                        &format!("Joined from {host}"),
+                    )?;
+                }
+                replace_dir(clone.path(), &skills_dir)?;
             }
-            git_backup::set_remote_unlocked(&skills_dir, url)?;
-            git_backup::commit_changes_unlocked(&skills_dir, &format!("Joined from {host}"))?;
-        } else {
-            if !plan.preview.local_empty {
-                add_extras(&plan, &skills_dir, &clone.0)?;
-                git_backup::configure_device_identity(&clone.0, &host)?;
-                git_backup::commit_all_unlocked(&clone.0, &format!("Joined from {host}"))?;
+            reindex_library_unlocked(store)?;
+            if let Some(name) = &plan.preview.active_preset {
+                let presets = store.get_all_scenarios()?;
+                if let Some(preset) = presets.iter().find(|p| same_name(&p.name, name)) {
+                    store.set_active_scenario(&preset.id)?;
+                }
             }
-            replace_dir(&clone.0, &skills_dir)?;
-        }
-        reindex_library_unlocked(store)?;
-        if let Some(name) = &plan.preview.active_preset {
-            let presets = store.get_all_scenarios()?;
-            if let Some(preset) = presets.iter().find(|p| same_name(&p.name, name)) {
-                store.set_active_scenario(&preset.id)?;
+            sync_apply::reapply_active_preset(store, &before);
+            apply_device_identity(store, &skills_dir);
+            store.set_setting("git_backup_remote_url", url)?;
+            // The joined state is safe locally; a failed push is retried by the
+            // next sync.
+            if let Err(e) = git_backup::push_unlocked(&skills_dir) {
+                log::warn!("join: push failed, the next sync retries it: {e:#}");
             }
-        }
-        sync_apply::reapply_active_preset(store, &before);
-        apply_device_identity(store, &skills_dir);
-        store.set_setting("git_backup_remote_url", url)?;
-        // The joined state is safe locally; a failed push is retried by the
-        // next sync.
-        if let Err(e) = git_backup::push_unlocked(&skills_dir) {
-            log::warn!("join: push failed, the next sync retries it: {e:#}");
-        }
-        Ok(plan.preview)
+            Ok(plan.preview)
+        })
     })
     .map_err(git_error)?;
     sync_apply::reapply_resources(ctx);
@@ -126,9 +162,14 @@ pub fn undo_join(ctx: &HostCtx, copy: Option<&str>) -> Result<String, AppError> 
     let skills_dir = central_repo::skills_dir();
     git_backup::with_repo_lock("undo join", || {
         let before = sync_apply::capture(store);
-        store.restore_from(&dir.join(db_file_name()))?;
-        let restored = skills_dir.with_file_name(format!(".undo-join-{name}"));
+        let staging = tempfile::Builder::new().prefix(".undo-join-").tempdir_in(
+            skills_dir
+                .parent()
+                .context("Library has no parent folder")?,
+        )?;
+        let restored = staging.path().join("library");
         central_repo::copy_dir_recursive(&dir.join("library"), &restored)?;
+        store.restore_from(&dir.join(db_file_name()))?;
         replace_dir(&restored, &skills_dir)?;
         sync_apply::reapply_active_preset(store, &before);
         Ok(())
@@ -206,51 +247,50 @@ fn git_error(e: anyhow::Error) -> AppError {
 fn save_pre_join_copy(store: &SkillStore, skills_dir: &Path) -> anyhow::Result<PathBuf> {
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S%.3f");
     let dir = central_repo::base_dir().join(format!("{COPY_PREFIX}{stamp}"));
-    fs::create_dir_all(&dir)?;
+    // Expose an undo target only after both parts of the copy succeeded.
+    let staging = tempfile::Builder::new()
+        .prefix(".pre-sync-")
+        .tempdir_in(central_repo::base_dir())?;
     if skills_dir.exists() {
-        central_repo::copy_dir_recursive(skills_dir, &dir.join("library"))?;
+        central_repo::copy_dir_recursive(skills_dir, &staging.path().join("library"))?;
     }
-    store.backup_to(&dir.join(db_file_name()))?;
+    store.backup_to(&staging.path().join(db_file_name()))?;
+    fs::rename(staging.path(), &dir)?;
     log::info!("join: pre-join copy saved to {}", dir.display());
     Ok(dir)
 }
 
 /// Swap `new` into `target`'s place.
 fn replace_dir(new: &Path, target: &Path) -> anyhow::Result<()> {
-    let aside = target.with_file_name(".join-replaced");
-    if aside.exists() {
-        fs::remove_dir_all(&aside)?;
-    }
-    if target.exists() {
+    let staging = tempfile::Builder::new()
+        .prefix(".join-replaced-")
+        .tempdir_in(target.parent().context("Library has no parent folder")?)?;
+    let aside = staging.path().join("library");
+    let had_library = target.exists();
+    if had_library {
         fs::rename(target, &aside).context("Failed to move the library aside")?;
     }
     if let Err(e) = fs::rename(new, target) {
-        let _ = fs::rename(&aside, target);
+        if had_library && fs::rename(&aside, target).is_err() {
+            let _ = staging.keep();
+            anyhow::bail!(
+                "Failed to move the joined library into place ({e}). Previous library kept at {}",
+                aside.display()
+            );
+        }
         return Err(e).context("Failed to move the joined library into place");
     }
-    let _ = fs::remove_dir_all(&aside);
     Ok(())
 }
 
-/// A clone of the remote in a temp folder next to the library, removed on
-/// drop unless it was moved into place.
-struct TempClone(PathBuf);
-
-impl TempClone {
-    fn fetch(url: &str) -> anyhow::Result<Self> {
-        let dir = central_repo::skills_dir().with_file_name(".join-clone");
-        if dir.exists() {
-            fs::remove_dir_all(&dir)?;
-        }
-        git_backup::clone_into_unlocked(&dir, url)?;
-        Ok(Self(dir))
-    }
-}
-
-impl Drop for TempClone {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn fetch(url: &str) -> anyhow::Result<tempfile::TempDir> {
+    let dir = tempfile::Builder::new().prefix(".join-clone-").tempdir_in(
+        central_repo::skills_dir()
+            .parent()
+            .context("Library has no parent folder")?,
+    )?;
+    git_backup::clone_into_unlocked(dir.path(), url)?;
+    Ok(dir)
 }
 
 // ── matching by name ──
@@ -519,9 +559,65 @@ fn first_preset(presets: &[ScenarioMetaFile]) -> Option<String> {
         .map(|p| p.name.clone())
 }
 
+/// Regenerable clutter a clone may drop: Finder/Explorer metadata and
+/// compiled Python.
+fn is_clutter(name: &str) -> bool {
+    matches!(name, ".DS_Store" | "Thumbs.db" | "__pycache__") || name.ends_with(".pyc")
+}
+
+/// Everything at `root` (directory, file or symlink) that replacing it with
+/// another copy could lose, keyed by relative path: each file's content with
+/// line endings folded (a Windows checkout of the same file is no difference)
+/// and each symlink's target. Unlike the skill content hash this keeps a
+/// skill's own `.gitignore` and a nested `.git`. Left out: [`is_clutter`],
+/// directories as such (git stores none, so an empty one would make every
+/// such skill differ) and permission bits (a repo pushed from Windows records
+/// none). Links are never followed; anything unreadable is an error.
+fn replaceable_content(root: &Path) -> anyhow::Result<Vec<(std::ffi::OsString, Held)>> {
+    use sha2::{Digest, Sha256};
+    use unicode_normalization::UnicodeNormalization;
+    let mut content = Vec::new();
+    let walk = walkdir::WalkDir::new(root)
+        .follow_root_links(false)
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !is_clutter(&e.file_name().to_string_lossy()));
+    for entry in walk {
+        let entry = entry.with_context(|| format!("Failed to read {}", root.display()))?;
+        let path = entry.path();
+        let held = if entry.file_type().is_symlink() {
+            Held::Link(std::fs::read_link(path)?)
+        } else if entry.file_type().is_file() {
+            let bytes = std::fs::read(path)
+                .with_context(|| format!("Failed to read {}", path.display()))?;
+            Held::File(Sha256::digest(super::content_hash::fold_crlf(&bytes)).to_vec())
+        } else {
+            continue;
+        };
+        // NFC: macOS keeps whichever Unicode form a name was created in, and
+        // git checks names out composed. A name that is not UTF-8 stays raw,
+        // so two different ones never collapse into the same key.
+        let relative = path.strip_prefix(root).unwrap_or(path);
+        let relative = match relative.to_str() {
+            Some(name) => name.nfc().collect::<String>().into(),
+            None => relative.as_os_str().to_owned(),
+        };
+        content.push((relative, held));
+    }
+    content.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(content)
+}
+
+/// One entry [`replaceable_content`] keeps: a symlink's target, or a file's
+/// line-ending-folded content hash.
+#[derive(Debug, PartialEq)]
+enum Held {
+    Link(PathBuf),
+    File(Vec<u8>),
+}
+
 fn same_dir(a: &Path, b: &Path) -> bool {
     matches!(
-        (content_hash::hash_directory(a), content_hash::hash_directory(b)),
+        (replaceable_content(a), replaceable_content(b)),
         (Ok(x), Ok(y)) if x == y
     )
 }
@@ -541,6 +637,30 @@ fn same_definition(a: &Path, b: &Path) -> bool {
     read(a).is_some_and(|x| read(b).is_some_and(|y| x == y))
 }
 
+/// Never write through a link in the incoming tree, including a dangling
+/// link that would look absent to Path::exists.
+fn vacant_target(root: &Path, path: PathBuf) -> anyhow::Result<PathBuf> {
+    let relative = path.strip_prefix(root)?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        anyhow::ensure!(
+            matches!(component, std::path::Component::Normal(_)),
+            "Invalid Join destination"
+        );
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) => anyhow::ensure!(
+                current != path && meta.is_dir(),
+                "Cannot add local files over {}",
+                current.display()
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(path)
+}
+
 /// Copy this host's extras into the clone, with memberships pointing at the
 /// shared skill ids.
 fn add_extras(plan: &Plan, local_dir: &Path, clone_dir: &Path) -> anyhow::Result<()> {
@@ -548,9 +668,10 @@ fn add_extras(plan: &Plan, local_dir: &Path, clone_dir: &Path) -> anyhow::Result
     for skill in &plan.skills {
         central_repo::copy_dir_recursive(
             &local_dir.join(&skill.path),
-            &clone_dir.join(&skill.path),
+            &vacant_target(clone_dir, clone_dir.join(&skill.path))?,
         )?;
         write_json(
+            clone_dir,
             &meta(clone_dir)
                 .join("skills")
                 .join(format!("{}.json", skill.skill_id)),
@@ -560,6 +681,7 @@ fn add_extras(plan: &Plan, local_dir: &Path, clone_dir: &Path) -> anyhow::Result
     let local = Library::read(local_dir);
     for preset in &plan.presets {
         write_json(
+            clone_dir,
             &meta(clone_dir)
                 .join("scenarios")
                 .join(format!("{}.json", preset.scenario_id)),
@@ -576,6 +698,7 @@ fn add_extras(plan: &Plan, local_dir: &Path, clone_dir: &Path) -> anyhow::Result
                 ..member.clone()
             };
             write_json(
+                clone_dir,
                 &meta(clone_dir)
                     .join("scenario-skills")
                     .join(&preset.scenario_id)
@@ -586,6 +709,7 @@ fn add_extras(plan: &Plan, local_dir: &Path, clone_dir: &Path) -> anyhow::Result
     }
     for agent in &plan.agents {
         write_json(
+            clone_dir,
             &meta(clone_dir)
                 .join(sync_metadata::AGENTS_DIR)
                 .join(format!("{}.json", agent.agent.key)),
@@ -596,21 +720,20 @@ fn add_extras(plan: &Plan, local_dir: &Path, clone_dir: &Path) -> anyhow::Result
     for id in &plan.instructions {
         central_repo::copy_dir_recursive(
             &resources(local_dir, INSTRUCTIONS_DIR).join(id),
-            &resources(clone_dir, INSTRUCTIONS_DIR).join(id),
+            &vacant_target(clone_dir, resources(clone_dir, INSTRUCTIONS_DIR).join(id))?,
         )?;
     }
     for id in &plan.mcps {
         let file = format!("{id}.json");
+        let target = vacant_target(clone_dir, resources(clone_dir, MCPS_DIR).join(&file))?;
         fs::create_dir_all(resources(clone_dir, MCPS_DIR))?;
-        fs::copy(
-            resources(local_dir, MCPS_DIR).join(&file),
-            resources(clone_dir, MCPS_DIR).join(&file),
-        )?;
+        fs::copy(resources(local_dir, MCPS_DIR).join(&file), target)?;
     }
     Ok(())
 }
 
-fn write_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
+fn write_json<T: Serialize>(root: &Path, path: &Path, value: &T) -> anyhow::Result<()> {
+    vacant_target(root, path.to_path_buf())?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -888,7 +1011,51 @@ mod tests {
             git(Path::new(&hosts.url()), &["rev-parse", "main"]),
             git(&skills, &["rev-parse", "HEAD"])
         );
+        let saved = copy_dir(&pre_join_copies()[0]).unwrap().join("library");
+        assert_eq!(git(&saved, &["rev-parse", "HEAD"]), b_own);
+        assert_eq!(
+            fs::read_to_string(saved.join("alpha/SKILL.md")).unwrap(),
+            "alpha from B"
+        );
         assert_eq!(pre_join_copies().len(), 1);
+    }
+
+    #[test]
+    fn preview_counts_local_files_outside_the_skill_hash_and_preserves_them_on_join() {
+        let hosts = Hosts::new();
+        let _a = started(&hosts);
+        let b = hosts.host("b");
+        b.add_skill("same", "identical");
+        let file = Path::new("same/.gitignore");
+        fs::write(central_repo::skills_dir().join(file), "local-only").unwrap();
+        let preview = super::preview(b.store(), &hosts.url()).unwrap();
+        assert_eq!(names(&preview.replaced), ["skill same"]);
+        join(&b.ctx, &hosts.url()).unwrap();
+        let saved = copy_dir(&pre_join_copies()[0]).unwrap().join("library");
+        assert_eq!(fs::read_to_string(saved.join(file)).unwrap(), "local-only");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn join_never_writes_through_remote_symlinks() {
+        let clone = tempfile::tempdir().unwrap();
+        let link = clone.path().join("local");
+        std::os::unix::fs::symlink("missing", &link).unwrap();
+        assert!(vacant_target(clone.path(), link.join("SKILL.md")).is_err());
+        assert!(vacant_target(clone.path(), link).is_err());
+    }
+
+    #[test]
+    fn embedded_credentials_are_removed_before_join_operations() {
+        let _env = crate::core::test_support::test_env();
+        for save in [false, true] {
+            let url =
+                with_url_credentials("https://user:token@example.test/library", save, |url| {
+                    Ok(url.to_string())
+                })
+                .unwrap();
+            assert_eq!(url, "https://example.test/library");
+        }
     }
 
     #[test]
@@ -904,6 +1071,7 @@ mod tests {
                     skills_dir: format!(".{key}/skills"),
                     project_relative_skills_dir: None,
                     category: Default::default(),
+                    icon: None,
                 })
                 .collect();
             let json = serde_json::to_string(&agents).unwrap();

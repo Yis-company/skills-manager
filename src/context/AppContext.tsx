@@ -140,6 +140,10 @@ function storeViewedPresetId(id: string) {
   }
 }
 
+export function useOptionalApp() {
+  return useContext(AppContext);
+}
+
 const AppContext = createContext<AppState | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -162,7 +166,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [helpOpen, setHelpOpen] = useState(false);
   const [detailSkillId, setDetailSkillId] = useState<null | string>(null);
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
-  const autoCheckInFlightRef = useRef(false);
+  const skillUpdateCheckedRef = useRef(false);
   const appUpdateCheckedRef = useRef(false);
   const lastUpdateNotificationRef = useRef<null | string>(null);
   const lastActivePresetIdRef = useRef<null | string>(null);
@@ -711,11 +715,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       (s) => s.source_type === "git" || s.source_type === "skillssh",
     );
 
-    if (!hasGitSkills || autoCheckInFlightRef.current) return;
+    if (!hasGitSkills || skillUpdateCheckedRef.current) return;
 
     // Delay to avoid slowing down initial render
     const timer = setTimeout(() => {
-      autoCheckInFlightRef.current = true;
+      skillUpdateCheckedRef.current = true;
       (async () => {
         try {
           await invokeHost(null, "check_all_skill_updates", { force: false });
@@ -784,15 +788,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
           // Startup round is non-blocking and does not toast on failure, but
           // log so a broken check/update is still diagnosable.
           console.error("Startup skill update round failed:", err);
-        } finally {
-          autoCheckInFlightRef.current = false;
         }
       })();
     }, 3000);
 
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading]);
+  }, [loading, activeHostId, managedSkills.length]);
 
   // Refresh after a background auto-update round (Rust scheduler) or the
   // tray "check for updates" action finishes.

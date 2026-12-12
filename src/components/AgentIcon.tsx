@@ -1,11 +1,19 @@
 import { Globe } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
+import { useOptionalApp } from "../context/AppContext";
 import { agentIconNeedsDarkInvert, getAgentIconSrc } from "../lib/agentIcons";
 import { cn } from "../utils";
 
 interface AgentIconProps {
   agentKey: string;
+  /**
+   * Icon key to render instead of `agentKey`. Optional — custom agents whose
+   * generated key has no matching bundled icon are resolved automatically
+   * from the app's tool list (see `ToolInfo.icon`), so most callers don't
+   * need to pass this explicitly. Only useful to force a specific icon.
+   */
+  iconOverride?: null | string;
   displayName?: string;
   className?: string;
   imageClassName?: string;
@@ -14,12 +22,19 @@ interface AgentIconProps {
 
 export function AgentIcon({
   agentKey,
+  iconOverride,
   displayName,
   className,
   imageClassName,
   fallback,
 }: AgentIconProps) {
-  const src = getAgentIconSrc(agentKey);
+  const tools = useOptionalApp()?.tools;
+
+  const resolvedOverride =
+    iconOverride ?? tools?.find((tool) => tool.key === agentKey)?.icon ?? null;
+
+  const iconKey = resolvedOverride || agentKey;
+  const src = getAgentIconSrc(iconKey);
   const [failedSrc, setFailedSrc] = useState<null | string>(null);
   const hasFailed = src === failedSrc;
 
@@ -39,7 +54,7 @@ export function AgentIcon({
           draggable={false}
           className={cn(
             "h-full w-full object-contain",
-            agentIconNeedsDarkInvert(agentKey) && "dark:invert",
+            agentIconNeedsDarkInvert(iconKey) && "dark:invert",
             imageClassName,
           )}
           onError={() => setFailedSrc(src)}

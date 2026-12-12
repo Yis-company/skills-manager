@@ -1,3 +1,4 @@
+use super::git_command::git_command;
 use crate::core::central_repo;
 use crate::core::git_credentials;
 use crate::core::skill_metadata;
@@ -22,20 +23,6 @@ pub const CLONE_TEMP_PREFIX: &str = "skills-manager-clone-";
 
 /// Callback type for reporting clone progress messages to the UI.
 pub type ProgressCallback = Box<dyn Fn(&str) + Send>;
-
-/// Create a `Command` for git that hides the console window on Windows.
-fn git_command() -> Command {
-    let mut cmd = Command::new("git");
-    // Under `serve --stdio` our stdin is the request stream; git (or a
-    // credential helper it runs) must never read from it.
-    cmd.stdin(Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    cmd
-}
 
 #[derive(Debug, Clone)]
 pub struct ParsedGitSource {
@@ -508,7 +495,9 @@ fn is_ssh_warning(line: &str) -> bool {
         || trimmed.starts_with("See https://openssh.com")
 }
 
-fn spawn_stderr_collector(
+/// Drain a child's stderr on a thread, filtering SSH warnings.
+/// Returns the progress channel plus a handle yielding the collected text.
+pub(crate) fn spawn_stderr_collector(
     stderr: Option<ChildStderr>,
     forward_progress: bool,
 ) -> (
@@ -1473,7 +1462,12 @@ pub fn find_skill_dir(repo_dir: &Path, skill_id: Option<&str>) -> Result<PathBuf
         // of falling through to a container/root — otherwise the installer would
         // copy the entire `skills/` container (or an unrelated root skill) under
         // the requested name, duplicating every skill in the repo. See issue #278.
-        bail!("Skill '{}' not found in {}", id, repo_dir.display());
+        // `repo_dir` is a temp checkout, so its path stays out of the message (#594).
+        bail!(
+            "Skill '{}' was not found in the fetched version of this repository. \
+             Check the source and its subpath.",
+            id
+        );
     }
 
     // No skill id requested — resolve a repo-wide skill location. The fallbacks
@@ -2046,6 +2040,25 @@ mod tests {
             missing.is_err(),
             "expected an error for missing skill id, got {:?}",
             missing
+        );
+    }
+
+    #[test]
+    fn missing_skill_error_names_the_skill_not_the_temp_checkout() {
+        // The checkout is a throwaway temp directory; its path tells the user
+        // nothing and reads like an internal failure (#594).
+        let tmp = tempdir().unwrap();
+        let skill = tmp.path().join("skills").join("kept");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "---\nname: kept\n---").unwrap();
+
+        let message = find_skill_dir(tmp.path(), Some("moved-away"))
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("'moved-away'"), "{message}");
+        assert!(
+            !message.contains(&tmp.path().display().to_string()),
+            "{message}"
         );
     }
 

@@ -18,6 +18,7 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowUpCircle,
   CheckCircle2,
+  ChevronRight,
   Circle,
   CircleSlash,
   GitBranch,
@@ -50,7 +51,12 @@ import {
   LibraryFilterPopover,
 } from "../components/LibraryFilters";
 import { LibrarySkillCard } from "../components/LibrarySkillCard";
-import { type LibrarySkillItemProps, sourceIcon } from "../components/librarySkillItem";
+import {
+  librarySkillActions,
+  type LibrarySkillItemProps,
+  refreshLabel,
+  sourceIcon,
+} from "../components/librarySkillItem";
 import { LibrarySkillRow } from "../components/LibrarySkillRow";
 import { MultiSelectToolbar } from "../components/MultiSelectToolbar";
 import { ResourceWorkspace } from "../components/ResourceWorkspace";
@@ -68,6 +74,7 @@ import {
 } from "../hooks/useLibraryViewPrefs";
 import { useMultiSelect } from "../hooks/useMultiSelect";
 import { usePresetSkillOrder } from "../hooks/usePresetSkillOrder";
+import { useSkillViewMode } from "../hooks/useSkillViewMode";
 import {
   managedSkillsQueryOptions,
   presetsQueryOptions,
@@ -96,7 +103,10 @@ import {
   togglableSkills,
 } from "../lib/librarySkillQuery";
 import { pickPath } from "../lib/pickPath";
+import { countHiddenSelected, hiddenSelectionTexts } from "../lib/selectionVisibility";
+import { channelLabel, channelsForSkills } from "../lib/skillChannels";
 import { creatorLabel, LOCAL_CREATOR, skillCreator } from "../lib/skillCreator";
+import { isSourceExpanded } from "../lib/skillRows";
 import { getTagActiveColor, pruneStaleTagFilters, UNTAGGED_FILTER } from "../lib/skillTags";
 import { replaceTagInFilters } from "../lib/tagFilter";
 import * as api from "../lib/tauri";
@@ -174,8 +184,10 @@ export function MySkills() {
   // Backup is this computer's (it never follows a host), so its status and
   // conflicts don't describe a remote library.
   const onRemote = activeHost !== null;
-  const [viewMode, setViewMode] = useState<"grid" | "list" | "matrix">("matrix");
+  const [viewMode, setViewMode] = useSkillViewMode();
   const [filterMode, setFilterMode] = useState<"all" | "available" | "enabled">("all");
+  const [repositoryFilters, setRepositoryFilters] = useState<Set<string>>(new Set());
+  const [openBySource, setOpenBySource] = useState<Record<string, boolean>>({});
   const [sourceFilters, setSourceFilters] = useState<Set<string>>(new Set());
   const [tagFilters, setTagFilters] = useState<Set<string>>(new Set());
   const [agentFilters, setAgentFilters] = useState<Set<string>>(new Set());
@@ -287,6 +299,7 @@ export function MySkills() {
   const hasActiveFilters =
     search.trim() !== "" ||
     sourceFilters.size > 0 ||
+    repositoryFilters.size > 0 ||
     tagFilters.size > 0 ||
     agentFilters.size > 0 ||
     creatorFilters.size > 0 ||
@@ -297,6 +310,7 @@ export function MySkills() {
   // All/Enabled/Available, which have their own controls in the toolbar.
   const clearFilterCategories = () => {
     setSourceFilters(new Set());
+    setRepositoryFilters(new Set());
     setTagFilters(new Set());
     setAgentFilters(new Set());
     setCreatorFilters(new Set());
@@ -315,6 +329,7 @@ export function MySkills() {
     () => ({
       search: search.toLowerCase(),
       sources: sourceFilters,
+      repositories: repositoryFilters,
       tags: tagFilters,
       agents: agentFilters,
       creators: creatorFilters,
@@ -328,6 +343,7 @@ export function MySkills() {
     [
       search,
       sourceFilters,
+      repositoryFilters,
       tagFilters,
       agentFilters,
       creatorFilters,
@@ -355,7 +371,16 @@ export function MySkills() {
     [skills, libraryQuery, displayNameOf],
   );
 
-  const groups = useMemo(() => groupLibrarySkills(filtered, groupBy), [filtered, groupBy]);
+  const groups = useMemo(
+    () =>
+      groupLibrarySkills(filtered, groupBy).map((group) => ({
+        ...group,
+        expanded:
+          groupBy !== "repository" || isSourceExpanded(group, openBySource, !!search.trim()),
+      })),
+    [filtered, groupBy, openBySource, search],
+  );
+
   const creatorOptions = useMemo(() => libraryCreators(skills), [skills]);
 
   const {
@@ -375,6 +400,7 @@ export function MySkills() {
     filterSignal: JSON.stringify([
       search,
       [...sourceFilters].sort(),
+      [...repositoryFilters].sort(),
       [...tagFilters].sort(),
       [...agentFilters].sort(),
       [...creatorFilters].sort(),
@@ -384,6 +410,21 @@ export function MySkills() {
     ]),
     escapeEnabled: !batchTagDialogOpen && !batchSyncDialogOpen && !batchDeleteConfirm,
   });
+
+  const hiddenCount = useMemo(
+    () =>
+      selectedIds.size
+        ? countHiddenSelected(
+            selectedIds,
+            groups.flatMap((group) =>
+              group.expanded ? group.skills.map((skill) => skill.id) : [],
+            ),
+          )
+        : 0,
+    [selectedIds, groups],
+  );
+
+  const selectionTexts = hiddenSelectionTexts(t, selectedIds.size, hiddenCount);
 
   const selectedSkill = useMemo(
     () => skills.find((skill) => skill.id === detailSkillId) || null,
@@ -739,6 +780,9 @@ export function MySkills() {
         toast.success(t("mySkills.batchUpdated", { count: result.refreshed }));
       }
 
+      if (result.source_gone?.length)
+        toast.info(t("mySkills.batchSourceGone", { count: result.source_gone.length }));
+
       if (result.unchanged > 0) {
         toast.info(t("mySkills.batchAlreadyUpToDate", { count: result.unchanged }));
       }
@@ -788,6 +832,9 @@ export function MySkills() {
       if (result.refreshed > 0) {
         toast.success(t("mySkills.batchUpdated", { count: result.refreshed }));
       }
+
+      if (result.source_gone?.length)
+        toast.info(t("mySkills.batchSourceGone", { count: result.source_gone.length }));
 
       if (result.unchanged > 0) {
         toast.info(t("mySkills.batchAlreadyUpToDate", { count: result.unchanged }));
@@ -892,7 +939,9 @@ export function MySkills() {
           return;
         }
 
-        if (result.content_changed) {
+        if (result.skill.update_status === "source_gone") {
+          toast.info(t("mySkills.updateStatus.sourceGone"));
+        } else if (result.content_changed) {
           toast.success(t("mySkills.updateActions.updated"));
         } else {
           toast.info(t("mySkills.updateActions.alreadyUpToDate"));
@@ -966,7 +1015,7 @@ export function MySkills() {
     if (!trimmed || skill.tags.includes(trimmed)) {
       setTagInput("");
 
-      return;
+      return false;
     }
 
     try {
@@ -975,8 +1024,12 @@ export function MySkills() {
       setTagEditSkillId(null);
       setTagInput("");
       await refreshManagedSkills();
+
+      return true;
     } catch (error: unknown) {
       toast.error(getErrorMessage(error, t("common.error")));
+
+      return false;
     }
   };
 
@@ -1095,15 +1148,27 @@ export function MySkills() {
     {
       key: "source",
       label: t("mySkills.filterPopover.categories.source"),
-      options: (["local", "import", "git", "skillssh"] as const).map((src) => ({
+      options: channelsForSkills(skills).map((src) => ({
         key: src,
-        label: t(`mySkills.sourceFilter.${src}`),
+        label: channelLabel(t, src),
         count: filterCounts.sources.get(src) ?? 0,
         icon: sourceIcon(src),
       })),
       selected: sourceFilters,
       onToggle: (key) => setSourceFilters((prev) => toggleFilter(prev, key)),
       onClear: () => setSourceFilters(new Set()),
+    },
+    {
+      key: "repository",
+      label: t("mySkills.filterPopover.categories.repository"),
+      options: filterCounts.repositories.map(({ key, count, label }) => ({
+        key,
+        count,
+        label: label || t("mySkills.sourcePicker.unknownSource"),
+      })),
+      selected: repositoryFilters,
+      onToggle: (key) => setRepositoryFilters((prev) => toggleFilter(prev, key)),
+      onClear: () => setRepositoryFilters(new Set()),
     },
     {
       key: "creator",
@@ -1533,6 +1598,7 @@ export function MySkills() {
               labels={{
                 hint: t("mySkills.selectHint"),
                 selected: t("mySkills.selectedCount", { count: selectedIds.size }),
+                hiddenSelected: selectionTexts.toolbarNote,
                 selectAll: t("mySkills.selectAll"),
                 deselectAll: t("mySkills.deselectAll"),
                 cancel: t("common.cancel"),
@@ -1573,7 +1639,25 @@ export function MySkills() {
                     <section key={group.key || "all"}>
                       {groupBy !== "none" && (
                         <h3 className="mb-2 flex items-baseline gap-2 text-[12px] font-semibold uppercase tracking-wide text-muted">
-                          {groupBy === "creator" ? (
+                          {groupBy === "repository" ? (
+                            <button
+                              className="flex items-center gap-1"
+                              type="button"
+                              disabled={!!search.trim()}
+                              aria-expanded={group.expanded}
+                              onClick={() =>
+                                setOpenBySource((prev) => ({
+                                  ...prev,
+                                  [group.key]: !group.expanded,
+                                }))
+                              }
+                            >
+                              <ChevronRight
+                                className={cn("h-4 w-4", group.expanded && "rotate-90")}
+                              />
+                              {group.label || t("mySkills.sourcePicker.unknownSource")}
+                            </button>
+                          ) : groupBy === "creator" ? (
                             <CreatorBadge
                               creator={skillCreator(group.skills[0])}
                               className="self-center normal-case tracking-normal"
@@ -1584,7 +1668,7 @@ export function MySkills() {
                           <span className="font-normal text-faint">{group.skills.length}</span>
                         </h3>
                       )}
-                      {viewMode === "matrix" ? (
+                      {!group.expanded ? null : viewMode === "matrix" ? (
                         <SkillMatrix
                           library={group.skills}
                           agents={tools.filter((tool) => tool.installed && tool.enabled)}
@@ -1660,7 +1744,26 @@ export function MySkills() {
             togglingTool={togglingToolKey}
             onToggleTool={handleToggleSkillTool}
             presets={presets}
-            onTogglePreset={handleTogglePreset}
+            {...(selectedSkill && {
+              menuActions: librarySkillActions(skillItemProps(selectedSkill), t),
+              canRefresh: canRefreshSkill(selectedSkill),
+              updating: updatingSkillId === selectedSkill.id,
+              checking: checkingSkillId === selectedSkill.id,
+              refreshLabel: refreshLabel(selectedSkill, t),
+              onRefresh: () => void handleRefreshSkill(selectedSkill),
+              onCheckUpdate: () => void handleCheckUpdate(selectedSkill),
+              onRelinkSource: () => void handleRelinkSource(selectedSkill),
+              onDetachSource: () => void handleDetachSource(selectedSkill),
+            })}
+            onToggleMembership={handleTogglePreset}
+            isActivePreset={!!viewedPreset && viewedPreset.id === activePreset?.id}
+            viewedPresetName={viewedPreset?.name}
+            inViewedPreset={!!viewedPreset && selectedSkill?.preset_ids.includes(viewedPreset.id)}
+            allTags={allTags}
+            onAddTag={selectedSkill ? (tag) => handleAddTag(selectedSkill, tag) : undefined}
+            onRemoveTag={
+              selectedSkill ? (tag) => void handleRemoveTag(selectedSkill, tag) : undefined
+            }
             projects={projects}
             onProjectsChanged={refreshProjects}
           />
@@ -1697,7 +1800,7 @@ export function MySkills() {
           />
           <ConfirmDialog
             open={batchDeleteConfirm}
-            message={t("mySkills.batchDeleteConfirm", { count: selectedIds.size })}
+            message={selectionTexts.deleteConfirm}
             onClose={() => setBatchDeleteConfirm(false)}
             onConfirm={handleBatchDelete}
           />

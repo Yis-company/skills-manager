@@ -32,6 +32,18 @@ pub fn delete_managed_skills_by_ids(
                 continue;
             };
 
+            let central = match super::skill_install::library_dir(&skill.central_path) {
+                Ok(path) => path,
+                Err(error) => {
+                    store.log_audit(
+                        AuditDraft::new("remove")
+                            .skill(skill_id.clone(), skill.name)
+                            .fail(error.message),
+                    );
+                    failed.push(skill_id.clone());
+                    continue;
+                }
+            };
             let targets = store.get_targets_for_skill(skill_id)?;
             let all_targets = store.get_all_targets()?;
             for target in &targets {
@@ -48,7 +60,6 @@ pub fn delete_managed_skills_by_ids(
                 }
             }
 
-            let central = PathBuf::from(&skill.central_path);
             if central.exists() {
                 std::fs::remove_dir_all(&central).ok();
             }

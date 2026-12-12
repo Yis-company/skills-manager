@@ -17,6 +17,7 @@ use crate::tools::run_tools;
 mod args;
 mod output;
 mod presets;
+mod projects;
 mod repo;
 mod reports;
 mod resources;
@@ -49,6 +50,8 @@ enum Commands {
     #[command(name = "agents", visible_alias = "tools")]
     Tools(ToolsArgs),
     Skills(SkillsArgs),
+    /// Manage project-level skills.
+    Projects(projects::ProjectsArgs),
     /// Manage instruction files, bundles and reviewed deployments.
     Instructions(resources::ResourceArgs),
     /// Manage MCP definitions and agent configurations.
@@ -136,6 +139,7 @@ fn main() {
 }
 
 fn run(cli: Cli) -> anyhow::Result<()> {
+    projects::reject_skills_root_for_projects(&cli)?;
     if let Commands::Repo(RepoArgs {
         command: command @ (RepoCommand::SetPath { .. } | RepoCommand::ResetPath),
     }) = &cli.command
@@ -180,9 +184,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         app_state::initialize_cli_store()?
     };
 
+    if matches!(&cli.command, Commands::Sync(_) | Commands::Git(_)) {
+        app_lib::core::git_backup_store::sync_engine_pref(&store);
+    }
     match cli.command {
         Commands::Repo(args) => run_repo(args, &store, cli.json),
         Commands::Tools(args) => run_tools(args, &store, cli.json),
+        Commands::Projects(args) => projects::run_projects(args, &store, cli.json),
         Commands::Skills(args) => run_skills(args, &store, cli.json),
         Commands::Instructions(args) => resources::run("instructions", args, store, cli.json),
         Commands::Mcps(args) => resources::run("mcps", args, store, cli.json),

@@ -208,7 +208,8 @@
       "presets": "Switching a preset now switches it on every host.",
       "agents": "Nothing changes on your agents until you switch.",
       "dismiss": "Dismiss"
-    }
+    },
+    "editedHere": "Edited here"
   },
   "backup": {
     "title": "Sync",
@@ -450,7 +451,8 @@
     "docTabs": {
       "local": "Local",
       "diff": "Diff",
-      "source": "Source"
+      "source": "Source",
+      "files": "Files"
     },
     "sourceDiffUnavailable": "Source content is unavailable right now",
     "sourceDiff": {
@@ -464,8 +466,11 @@
       "summary": {
         "binary": "Binary file changed",
         "too_large": "File changed but is too large to preview",
-        "permission_only": "Only file permissions changed"
-      }
+        "permission_only": "Only file permissions changed",
+        "omitted": "File changed; too many changes to load its content here"
+      },
+      "collapsedHint": "{{count}} files changed. Click a file to see its changes.",
+      "truncated": "Showing the first {{count}} changed files; more files changed. Updating applies every change."
     },
     "localSource": "Local library",
     "agentCount": "{{count}} agents",
@@ -487,7 +492,8 @@
       "available": "Update available",
       "error": "Check failed",
       "localOnly": "Local source",
-      "sourceMissing": "Source missing"
+      "sourceMissing": "Source missing",
+      "sourceGone": "Upstream removed"
     },
     "updateActions": {
       "check": "Check",
@@ -518,7 +524,8 @@
       "local": "Local",
       "import": "Imported",
       "git": "Git",
-      "skillssh": "skills.sh"
+      "skillssh": "skills.sh",
+      "website": "Website"
     },
     "groupBy": {
       "label": "Group by",
@@ -526,7 +533,8 @@
       "tag": "By tag",
       "source": "By source",
       "agent": "By agent",
-      "creator": "By creator"
+      "creator": "By creator",
+      "repository": "By repository or folder"
     },
     "creator": {
       "label": "Creator",
@@ -563,7 +571,8 @@
         "creator": "Creator",
         "tag": "Tag",
         "agent": "Agent",
-        "update": "Update status"
+        "update": "Update status",
+        "repository": "Repository or folder"
       }
     },
     "tags": {
@@ -581,7 +590,11 @@
       "tagRenamed": "Tag renamed",
       "tagDeleted": "Tag deleted",
       "deleteConfirm": "Remove the tag \"{{tag}}\" from all skills?",
-      "removeTag": "Remove tag {{tag}}"
+      "removeTag": "Remove tag {{tag}}",
+      "showAll": "Show all {{count}}",
+      "showFewer": "Show fewer",
+      "foldedSelected": "({{count}} selected)",
+      "addTagShort": "Add tag"
     },
     "selectMode": "Select",
     "selectedCount": "{{count}} selected",
@@ -637,7 +650,38 @@
       "list": "List view"
     },
     "displayOptions": "Display options",
-    "libraryActions": "Library actions"
+    "libraryActions": "Library actions",
+    "agentTogglePendingSync": "Pending sync",
+    "agentTogglePendingSyncHint": "Enabled in this preset but not deployed to this agent yet. Click to deploy.",
+    "groupBySource": "Group by source",
+    "sourcePicker": {
+      "label": "Source",
+      "clear": "Clear source filter",
+      "unknownSource": "Unclassified"
+    },
+    "notShownCount": "({{count}} not shown)",
+    "batchSourceGone": "{{count}} skills removed upstream; local copies kept",
+    "batchDeleteConfirmWithHidden": "Delete {{count}} selected skills permanently, including {{hidden}} not shown in the list? This deletes their central library files and preset links, and removes them from every agent.",
+    "detail": {
+      "preset": "Preset",
+      "agents": "Agents",
+      "deployedTo": "Deployed to",
+      "source": "Source",
+      "neverChecked": "Not checked yet",
+      "copyPath": "Copy path",
+      "pathCopied": "Path copied",
+      "revealFolder": "Show in file manager",
+      "filesUnavailable": "The skill's files could not be read",
+      "fileNotFound": "This file is not in the skill",
+      "fileBinary": "Binary file, not shown",
+      "fileTooLarge": "Too large to preview (over 256 KB)",
+      "backToFiles": "Back to files",
+      "noFiles": "This skill has no files",
+      "executable": "exec",
+      "executableHint": "Executable file",
+      "location": "Location",
+      "lastCheckedLabel": "Last checked"
+    }
   },
   "install": {
     "title": "Install Skills",
@@ -774,7 +818,8 @@
       "retry": "Retry failed ({{count}})",
       "installed_one": "{{name}} installed successfully",
       "installed_other": "Installed {{count}} skills"
-    }
+    },
+    "gitReinstall": "Reinstall"
   },
   "settings": {
     "title": "Settings",
@@ -1005,7 +1050,11 @@
     "trayIconOffHint": "Tray icon is hidden, so closing the window will quit the app.",
     "repoPathReconnectNotice": "Reconnect to {{name}} to apply the new path and migrate its existing data.",
     "repoTargetInsideLibrary": "Choose a folder outside the current library.",
-    "repoTargetNotEmpty": "Choose an empty folder for the library."
+    "repoTargetNotEmpty": "Choose an empty folder for the library.",
+    "agentIcon": "Icon",
+    "noIcon": "No icon",
+    "changeAgentIcon": "Change icon",
+    "whatsNew": "What's new"
   },
   "closeAction": {
     "title": "Close behavior",
@@ -1039,7 +1088,9 @@
     "collapse": "Collapse",
     "close": "Close",
     "none": "None",
-    "refresh": "Refresh"
+    "refresh": "Refresh",
+    "diffTooLarge": "Too many lines to compare here",
+    "expand": "Expand"
   },
   "addFromLibrary": {
     "title": "Add from Library",
@@ -1083,7 +1134,10 @@
       "unavailable": "Select a target agent first"
     },
     "removeConfirmTitle": "Remove workspace skill?",
-    "removeConfirm": "Permanently delete \"{{skill}}\" from {{project}} for {{agent}}? Local edits in that copy will be lost. The library copy stays."
+    "removeConfirm": "Permanently delete \"{{skill}}\" from {{project}} for {{agent}}? Local edits in that copy will be lost. The library copy stays.",
+    "hiddenByFilters": "({{count}} hidden by the current filter)",
+    "addToProject": "Add to project…",
+    "addToAgent": "Add to {{agent}}"
   },
   "preset": {
     "create": "New Preset",
@@ -1348,7 +1402,8 @@
     },
     "removeUnsyncedTitle": "Remove copies with local changes?",
     "removeUnsyncedConfirm": "These copies may contain changes that are not in the library. Removing them permanently deletes those copies.",
-    "removeUnsyncedConfirmWithOthers": "These copies may contain changes that are not in the library. Removing them permanently deletes those copies, along with {{count}} other copies."
+    "removeUnsyncedConfirmWithOthers": "These copies may contain changes that are not in the library. Removing them permanently deletes those copies, along with {{count}} other copies.",
+    "revealInFileManager": "Open in {{app}}"
   },
   "presetActions": {
     "switch": "Switch",
@@ -1397,7 +1452,8 @@
     "host": "Changes on {{name}}",
     "current": "Current shared preset: {{name}}",
     "hosts": "Known SSH hosts (their exact changes are not inspected): {{names}}",
-    "noHosts": "This computer is the only registered host."
+    "noHosts": "This computer is the only registered host.",
+    "removePreset": "Remove {{name}} from this workspace"
   },
   "presetBar": {
     "shiftClickHint": "{{name}} · Shift+click to toggle",
@@ -1718,5 +1774,28 @@
     "willUpdate": "The app will install the update and close when work finishes.",
     "retryRestart": "Retry saving and restart",
     "retryUpdate": "Retry saving and install update"
+  },
+  "platform": {
+    "fileManager": {
+      "finder": "Finder",
+      "explorer": "File Explorer",
+      "linux": "File Manager"
+    }
+  },
+  "errorBoundary": {
+    "title": "Something went wrong",
+    "description": "The window hit an unexpected error. Reload to continue. If it keeps happening, copy the details below into a GitHub issue.",
+    "copy": "Copy details",
+    "copied": "Copied",
+    "exportLogs": "Export logs",
+    "exportLogsDone": "Logs saved to {{path}}",
+    "exportLogsFailed": "Failed to export logs.",
+    "reload": "Reload"
+  },
+  "whatsNew": {
+    "title": "What's new",
+    "gotIt": "Got it",
+    "fullChangelog": "Full changelog",
+    "close": "Close"
   }
 }

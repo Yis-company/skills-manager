@@ -15,6 +15,7 @@ export interface ToolInfo {
   project_relative_skills_dir: null | string;
   has_project_path_override: boolean;
   category: ToolCategory;
+  icon?: null | string;
 }
 
 export interface ManagedSkill {
@@ -59,6 +60,7 @@ export interface SkillToolToggle {
   installed: boolean;
   globally_enabled: boolean;
   enabled: boolean;
+  deployed?: boolean;
 }
 
 export interface SkillDocument {
@@ -76,9 +78,29 @@ export interface SourceSkillDocument {
   revision: string;
 }
 
+/** A file in a skill's central copy (same scope as the content hash and the diff). */
+export interface SkillFile {
+  relative_path: string;
+  size: number;
+  executable: boolean;
+}
+
+export interface SkillFileContent {
+  relative_path: string;
+  content_kind: "binary" | "text" | "too_large";
+  /** Present only when `content_kind === "text"`. */
+  text: null | string;
+}
+
 export type SkillSourceDiffStatus = "added" | "modified" | "removed";
 
-export type SkillSourceDiffContentKind = "binary" | "permission_only" | "text" | "too_large";
+export type SkillSourceDiffContentKind =
+  | "binary"
+  | "omitted"
+  | "permission_only"
+  | "text"
+  /** Text past the preview's total budget, listed without its content. */
+  | "too_large";
 
 export interface SkillSourceDiffEntry {
   relative_path: string;
@@ -95,6 +117,8 @@ export interface SkillSourceDiff {
   source_label: string;
   revision: string;
   entries: SkillSourceDiffEntry[];
+  /** More files differ than `entries` lists; the scan stopped at its limit. */
+  truncated?: boolean;
 }
 
 export interface Preset {
@@ -297,13 +321,18 @@ export const addCustomTool = (
   displayName: string,
   skillsDir: string,
   projectRelativeSkillsDir?: string,
+  icon?: null | string,
 ) =>
   invoke<void>("add_custom_tool", {
     key,
     displayName,
     skillsDir,
     projectRelativeSkillsDir: projectRelativeSkillsDir ?? null,
+    icon: icon ?? null,
   });
+
+export const setCustomToolIcon = (key: string, icon: null | string) =>
+  invoke<void>("set_custom_tool_icon", { key, icon });
 
 export const removeCustomTool = (key: string) => invoke<void>("remove_custom_tool", { key });
 
@@ -325,12 +354,26 @@ export const getSourceSkillDocument = (skillId: string) =>
 export const getSkillSourceDiff = (skillId: string) =>
   invoke<SkillSourceDiff>("get_skill_source_diff", { skillId });
 
+export const listSkillFiles = (skillId: string) =>
+  invoke<SkillFile[]>("list_skill_files", { skillId });
+
+export const readSkillFile = (skillId: string, relativePath: string) =>
+  invoke<SkillFileContent>("read_skill_file", { skillId, relativePath });
+
+export const revealSkillFolder = (skillId: string) =>
+  invokeLocal<void>("reveal_skill_folder", { skillId });
+
 export const deleteManagedSkill = (skillId: string) =>
   invoke<void>("delete_managed_skill", { skillId });
 
 export interface BatchDeleteSkillsResult {
   deleted: number;
   failed: string[];
+}
+
+export interface InstallLocalResult {
+  skill_id: string;
+  name: string;
 }
 
 export const deleteManagedSkills = (skillIds: string[]) =>
@@ -363,7 +406,7 @@ export const createSkill = (request: CreateSkillRequest) =>
   invoke<CreateSkillReport>("create_skill", { request });
 
 export const installLocal = (sourcePath: string, name?: string) =>
-  invoke<void>("install_local", { sourcePath, name: name || null });
+  invoke<InstallLocalResult>("install_local", { sourcePath, name: name || null });
 
 export const installGit = (repoUrl: string, name?: string) =>
   invoke<void>("install_git", { repoUrl, name: name || null });
@@ -440,6 +483,7 @@ export const updateSkill = (skillId: string, approvedRemovals?: null | string) =
   });
 
 export interface BatchUpdateSkillsResult {
+  source_gone?: string[];
   refreshed: number;
   unchanged: number;
   /** Skills left alone because updating would have removed files. */
@@ -894,6 +938,10 @@ export const addLinkedWorkspace = (name: string, path: string, disabledPath?: st
   });
 
 export const removeProject = (id: string) => invoke<void>("remove_project", { id });
+
+/** Shows a workspace's folder in the OS file manager, selecting the folder. */
+export const revealProjectFolder = (projectId: string) =>
+  invokeLocal<void>("reveal_project_folder", { projectId });
 
 export const scanProjects = (root: string) => invoke<string[]>("scan_projects", { root });
 

@@ -25,8 +25,15 @@ pub(crate) fn run_tools(args: ToolsArgs, store: &SkillStore, json: bool) -> anyh
             project_path,
         } => {
             let display_name = name.unwrap_or_else(|| key.clone());
-            tool_cmd::add_custom_tool_core(store, key.clone(), display_name, path, project_path)
-                .map_err(map_app_err)?;
+            tool_cmd::add_custom_tool_core(
+                store,
+                key.clone(),
+                display_name,
+                path,
+                project_path,
+                None,
+            )
+            .map_err(map_app_err)?;
             store.log_audit(AuditDraft::new("add_custom_agent").tool(key.clone()).ok());
             let info = tool_service::list_tool_info(store)
                 .into_iter()

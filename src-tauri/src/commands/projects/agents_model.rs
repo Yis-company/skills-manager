@@ -89,7 +89,7 @@ fn group_keys_in(groups: &[AgentGroup], keys: &[String]) -> Vec<String> {
     current
 }
 
-fn linked_workspace_agent_key(rec: &ProjectRecord) -> String {
+pub(super) fn linked_workspace_agent_key(rec: &ProjectRecord) -> String {
     rec.linked_agent_key
         .clone()
         .unwrap_or_else(|| slugify_skill_dir_name(&rec.name))
@@ -433,7 +433,7 @@ pub(super) fn reconcile_skill_agents(
         Path::new(&rec.path),
         &configs,
         &[change],
-        configured_mode.as_deref(),
+        super::planning::project_sync_modes(store, configured_mode.as_deref()),
         remove_real_dirs,
     );
     Ok(outcomes.remove(0))

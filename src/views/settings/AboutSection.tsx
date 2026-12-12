@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { check as checkUpdater } from "@tauri-apps/plugin-updater";
 import {
@@ -10,12 +11,14 @@ import {
   RefreshCw,
   Settings2,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import { GithubIcon } from "../../components/GithubIcon";
+import { WhatsNewDialog } from "../../components/WhatsNewDialog";
 import { useApp } from "../../context/AppContext";
+import { type ChangelogEntry, loadChangelog, selectWhatsNew } from "../../lib/changelog";
 import { getErrorMessage } from "../../lib/error";
 import * as api from "../../lib/tauri";
 import { ACTION_BUTTON_CLASS, GITHUB_URL } from "./shared";
@@ -45,6 +48,19 @@ export function AboutSection({ reportingIssue, onReportIssue }: AboutSectionProp
   const [exportingLogs, setExportingLogs] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installing, setInstalling] = useState(false);
+
+  const [version, setVersion] = useState("");
+  const [entries, setEntries] = useState<ChangelogEntry[]>([]);
+  const [showNotes, setShowNotes] = useState(false);
+
+  useEffect(() => {
+    getVersion()
+      .then(async (current) => {
+        setVersion(current);
+        setEntries(selectWhatsNew(await loadChangelog(), current, null));
+      })
+      .catch(() => {});
+  }, []);
 
   const handleOpenGithub = async () => {
     try {
@@ -167,7 +183,19 @@ export function AboutSection({ reportingIssue, onReportIssue }: AboutSectionProp
             <Settings2 className="h-4 w-4 text-accent" />
           </div>
           <div>
-            <h3 className="text-[13px] font-semibold text-primary">{t("settings.version")}</h3>
+            <h3 className="text-[13px] font-semibold text-primary">
+              {version ? `${t("app.name")} ${version}` : t("settings.version")}
+            </h3>
+            {entries.length > 0 && (
+              <button
+                type="button"
+                className={ACTION_BUTTON_CLASS}
+                onClick={() => setShowNotes(true)}
+              >
+                {t("settings.whatsNew")}
+              </button>
+            )}
+            {showNotes && <WhatsNewDialog entries={entries} onClose={() => setShowNotes(false)} />}
             <p className="text-[13px] text-muted">
               {t("settings.tagline")}
               {appUpdate?.has_update && (
