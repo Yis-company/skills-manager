@@ -231,6 +231,29 @@ export const handlers = {
   },
   operation_request: operationHandler,
   project_git_request: projectGitHandler,
+  skill_pr_request: ({ request }: { projectId: string; request: { action: string } }) => {
+    if (request.action === "status" || request.action === "discard")
+      return { remotes: ["origin"], draft: null };
+    const published = request.action === "publish";
+
+    return {
+      draft: {
+        id: "draft-1",
+        path: "/draft",
+        repository: "example/app",
+        remote: "origin",
+        base: "main",
+        base_commit: "abc123",
+        branch: "skills/draft-1",
+        tree: "reviewed",
+        agents: ["claude_code"],
+        skills: ["s1"],
+        changes: [{ id: "s1", name: "deploy", replace: true, diff: "-old\n+new", warnings: [] }],
+        phase: published ? "done" : "review",
+        url: published ? "https://github.com/example/app/pull/1" : null,
+      },
+    };
+  },
   // ── App shell ──
   log_startup_event: nothing,
   remote_host_disconnect: nothing,

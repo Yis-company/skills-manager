@@ -1,6 +1,7 @@
 //! Project-scoped Git review and write operations.
 
 mod github;
+pub mod skill_pr;
 
 use std::{
     collections::{HashMap, HashSet},

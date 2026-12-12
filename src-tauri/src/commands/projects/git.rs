@@ -47,3 +47,16 @@ pub fn project_git_request_core(
         .collect();
     Repo::new(project_root, skills_roots)?.request(request)
 }
+
+#[tauri::command]
+pub async fn skill_pr_request(
+    ctx: State<'_, HostCtx>,
+    project_id: String,
+    request: crate::core::project_git::skill_pr::Request,
+) -> Result<Value, AppError> {
+    let ctx = ctx.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::core::project_git::skill_pr::dispatch(&ctx, &project_id, request)
+    })
+    .await?
+}

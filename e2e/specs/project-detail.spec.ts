@@ -176,3 +176,50 @@ test("remembers the agents last used to add skills, per project", async ({ page,
   await expect(agentPill("Claude Code")).toHaveAttribute("aria-pressed", "true");
   await expect(agentPill("Codex")).toHaveAttribute("aria-pressed", "true");
 });
+
+test("previews a library update without opening direct checkout actions", async ({
+  page,
+  backend,
+}) => {
+  await page.getByRole("button", { name: "Pull request", exact: true }).press("Enter");
+  await expect(page.getByRole("button", { name: "Add Skill", exact: true })).toHaveCount(0);
+  await page.getByRole("checkbox", { name: /deploy/ }).check();
+  await page.getByRole("button", { name: "Preview 1 skill" }).click();
+  const publish = page.getByRole("button", { name: "Commit, push and open PR" });
+  await expect(publish).toBeDisabled();
+  await page.getByRole("checkbox", { name: "Replace deploy" }).check();
+  await publish.click();
+  await expect(page.getByRole("button", { name: "View on GitHub" })).toBeVisible();
+  expect((await backend.calls("skill_pr_request")).map((c) => c.request.action)).toEqual([
+    "status",
+    "prepare",
+    "publish",
+  ]);
+  expect(await backend.calls("project_git_request")).toHaveLength(0);
+  await page.getByRole("button", { name: "Direct", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Add Skill", exact: true })).toBeVisible();
+});
+
+test("PR mode survives tab changes and cancellation keeps the checkout untouched", async ({
+  page,
+  backend,
+}) => {
+  await page.getByRole("button", { name: "Pull request", exact: true }).click();
+  await expect(page.getByRole("searchbox", { name: "Find a library skill" })).toBeVisible();
+
+  for (const name of ["Instructions", "MCPs", "Skills"]) {
+    await page.getByRole("tab", { name, exact: true }).click();
+  }
+
+  await page.getByRole("checkbox", { name: /deploy/ }).check();
+  await backend.hold("skill_pr_request");
+  await page.getByRole("button", { name: "Preview 1 skill" }).click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await backend.release("skill_pr_request");
+  await expect(page.getByRole("button", { name: "Preview 1 skill" })).toBeEnabled();
+  expect((await backend.calls("skill_pr_request")).slice(-2).map((c) => c.request.action)).toEqual([
+    "prepare",
+    "discard",
+  ]);
+  expect(await backend.calls("project_git_request")).toHaveLength(0);
+});

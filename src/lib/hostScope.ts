@@ -96,6 +96,7 @@ export const HOST_SCOPED_COMMANDS: ReadonlySet<string> = new Set([
   "delete_global_local_skill",
   // Projects
   "project_git_request",
+  "skill_pr_request",
   "get_projects",
   "add_project",
   "add_linked_workspace",
@@ -185,7 +186,10 @@ export const HOST_SCOPED_SETTING_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /** Per-project settings; projects live on the host. */
-export const HOST_SCOPED_SETTING_PREFIXES: readonly string[] = ["project_last_used_export_agents:"];
+export const HOST_SCOPED_SETTING_PREFIXES: readonly string[] = [
+  "project_last_used_export_agents:",
+  "project_skill_workflow:",
+];
 
 export function isHostScopedSetting(key: string): boolean {
   return (
