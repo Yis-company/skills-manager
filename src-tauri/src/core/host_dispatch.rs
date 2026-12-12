@@ -107,6 +107,7 @@ pub const COMMANDS: &[&str] = &[
     "delete_global_local_skill",
     // Projects
     "project_git_request",
+    "skill_pr_request",
     "get_projects",
     "add_project",
     "add_linked_workspace",
@@ -208,6 +209,11 @@ pub fn dispatch(ctx: &HostCtx, command: &str, args: &Value) -> Result<Value, App
             crate::core::operations::results::dispatch(ctx, a.req("request")?)
         }
         "operation_request" => crate::core::operations::dispatch(ctx, a.req("request")?),
+        "skill_pr_request" => crate::core::project_git::skill_pr::dispatch(
+            ctx,
+            &a.req::<String>("projectId")?,
+            a.req("request")?,
+        ),
         "project_git_request" => projects::project_git_request_core(
             ctx,
             &a.req::<String>("projectId")?,

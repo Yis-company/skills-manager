@@ -348,7 +348,7 @@ fn gh_call(gh: &impl GhRunner, args: &[&str], operation: &str) -> Result<String,
         .map_err(|_| AppError::git("GitHub CLI returned a non-UTF-8 response."))
 }
 
-fn github_repository(remote_url: &str) -> Result<String, AppError> {
+pub(super) fn github_repository(remote_url: &str) -> Result<String, AppError> {
     let path = if let Some(path) = remote_url.strip_prefix("https://github.com/") {
         if has_forbidden_url_character(path) {
             return Err(invalid_remote());
@@ -401,7 +401,7 @@ fn invalid_remote() -> AppError {
     )
 }
 
-fn valid_pr_url(value: &str, repository: &str) -> bool {
+pub(super) fn valid_pr_url(value: &str, repository: &str) -> bool {
     let prefix = format!("https://github.com/{repository}/pull/");
     value.strip_prefix(&prefix).is_some_and(|number| {
         !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())

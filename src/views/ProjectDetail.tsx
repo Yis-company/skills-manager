@@ -41,6 +41,7 @@ import { ProjectSkillRow } from "../components/ProjectSkillRow";
 import { ResourceWorkspace } from "../components/ResourceWorkspace";
 import { RetiredLinksBanner } from "../components/RetiredLinksBanner";
 import { SkillMatrix } from "../components/SkillMatrix";
+import { SkillWorkflow } from "../components/SkillWorkflow";
 import { useApp } from "../context/AppContext";
 import { useOperations } from "../context/OperationsContext";
 import { useLastUsedExportAgents } from "../hooks/useLastUsedExportAgents";
@@ -1129,11 +1130,26 @@ export function ProjectDetail() {
 
   if (!project) return null;
 
+  const workflow = (direct: React.ReactNode) =>
+    project.workspace_type === "linked" ? (
+      direct
+    ) : (
+      <SkillWorkflow
+        key={`${activeHostId ?? "local"}:${id}`}
+        hostId={activeHostId}
+        projectId={id}
+        skills={managedSkills}
+        targets={projectAgentTargets}
+        locked={batchSelectionLocked || batchUpdatingProject}
+        direct={direct}
+      />
+    );
+
   return (
     <ResourceWorkspace
       scope={{ kind: "project", projectId: id, agentKeys: project.agent_keys }}
       allowResources={project.workspace_type !== "linked"}
-      skills={
+      skills={workflow(
         <div className="app-page gap-4">
           <div className="app-page-header flex flex-col gap-2.5 pb-3 pr-2">
             <p className="text-[12px] text-muted">
@@ -1785,8 +1801,8 @@ export function ProjectDetail() {
               }}
             />
           )}
-        </div>
-      }
+        </div>,
+      )}
     />
   );
 }

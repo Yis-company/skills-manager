@@ -167,6 +167,8 @@ describe("settings routing", () => {
     expect(isHostScoped("get_settings", { key: "sync_mode" })).toBe(true);
     expect(isHostScoped("set_settings", { key: "proxy_url", value: "" })).toBe(true);
     expect(isHostScoped("get_settings", { key: "project_last_used_export_agents:abc" })).toBe(true);
+    expect(isHostScoped("set_settings", { key: "project_skill_workflow:abc" })).toBe(true);
+    expect(isHostScoped("skill_pr_request")).toBe(true);
   });
 
   it("keeps app, backup and view settings here", () => {

@@ -1042,6 +1042,7 @@ pub fn run() {
             commands::resources::register_mcp_client,
             commands::resources::resource_sync_request,
             commands::projects::project_git_request,
+            commands::projects::skill_pr_request,
             // Tools
             commands::tools::get_tool_status,
             commands::tools::set_tool_enabled,
