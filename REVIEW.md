@@ -50,8 +50,7 @@ diff and run the checks for what changed: `bun run lint` and `bun run build`
 for the frontend, `cargo test` for Rust.
 
 **Quick**: docs, README, translation strings, icons, styling. Read it once and
-look at whatever checks ran. A docs-only change triggers no workflow, so read
-that one by hand.
+look at the check results.
 
 `cfg(windows)` code moves a Standard change to Deep; a Deep one gets a
 Windows-specific check. Windows behaviour is verified only by CI here. The
@@ -99,8 +98,16 @@ Each of these has already happened in this repository.
 
 ## Before approving
 
-- "No checks" on a fork PR means CI has not been approved yet. It does not
-  mean green.
+- After every push, verify GitHub Actions results for the latest PR revision.
+  Report local results separately. Call CI passing only when all applicable
+  jobs succeeded, including on docs-only PRs.
+  - Every PR needs `Lint, typecheck, test`, `E2E tests`, `Rust check (Linux)`,
+    `Rust tests (macOS)` and `Rust tests (Windows)`.
+  - Also expect `Changeset present` unless the head branch is `changeset-release/main`.
+  - Name each failed job. For missing, pending, skipped, neutral or cancelled
+    results, report “CI unverified” and name the affected jobs. A passing
+    summary or third-party check cannot substitute for these results.
+    Agents must never bypass checks.
 - A Rust change needs `cargo test`. The frontend build does not compile Rust
   tests (#444).
 - `tsc --noEmit` checks no file here, because the root tsconfig only holds

@@ -1,8 +1,14 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// Not 1420: that is the Tauri dev server's port, and a running `bun run tauri:dev`
-// must neither block the tests nor be reused without the fake backend.
-const PORT = 1421;
+const rawPort = process.env.E2E_PORT ?? "1421";
+
+const port = Number(rawPort);
+
+if (!/^\d+$/.test(rawPort) || port < 1 || port > 65535 || port === 1420) {
+  throw new Error("E2E_PORT must be 1–65535 in decimal digits. Port 1420 is reserved for Tauri.");
+}
+
+const baseURL = `http://127.0.0.1:${port}`;
 
 const CI = !!process.env.CI;
 
@@ -16,14 +22,14 @@ export default defineConfig({
     ? [["list"], ["html", { open: "never", outputFolder: "./playwright-report" }]]
     : "list",
   use: {
-    baseURL: `http://127.0.0.1:${PORT}`,
+    baseURL,
     trace: "retain-on-failure",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
-    command: `bunx vite --mode e2e --port ${PORT}`,
+    command: `bunx vite --mode e2e --port ${port}`,
     cwd: "..",
-    url: `http://127.0.0.1:${PORT}`,
-    reuseExistingServer: !CI,
+    url: baseURL,
+    reuseExistingServer: false,
   },
 });

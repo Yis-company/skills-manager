@@ -23,7 +23,7 @@
     "changeset:version": "changeset version && node scripts/sync-version.mjs",
     "lint:fix": "oxlint --disable-nested-config --fix",
     "format": "oxfmt",
-    "format:check": "oxfmt --check"
+    "format:check": "node scripts/check-skill-exclusions.mjs && oxfmt --check"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

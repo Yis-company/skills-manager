@@ -2725,6 +2725,7 @@ mod tests {
         let listed = projects.as_array().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["id"], added["id"]);
-        assert_eq!(listed[0]["path"], path.as_ref());
+        let canonical = dunce::canonicalize(&dir).unwrap();
+        assert_eq!(listed[0]["path"], canonical.to_string_lossy().as_ref());
     }
 }

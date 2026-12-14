@@ -214,6 +214,7 @@ test("PR mode survives tab changes and cancellation keeps the checkout untouched
   await page.getByRole("checkbox", { name: /deploy/ }).check();
   await backend.hold("skill_pr_request");
   await page.getByRole("button", { name: "Preview 1 skill" }).click();
+  await expect(page.getByText("Preparing isolated checkout…")).toBeVisible();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await backend.release("skill_pr_request");
   await expect(page.getByRole("button", { name: "Preview 1 skill" })).toBeEnabled();

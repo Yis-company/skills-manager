@@ -54,7 +54,7 @@ const secondary =
   "app-toolbar-button app-toolbar-button-secondary disabled:opacity-50 focus-visible:ring-2";
 
 export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targets }: Props) {
-  const { t } = useTranslation(undefined, { keyPrefix: "skillPr" });
+  const { t } = useTranslation();
   const key = `project_skill_workflow:${projectId}`;
   const [mode, setMode] = useState<"direct" | "pr">();
   const [busy, setBusy] = useState<"" | "cancelling" | Request["action"]>("");
@@ -99,7 +99,7 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
       setSelected(next.skills);
       setAgents(next.agents);
       setRemote(next.remote);
-      setTitle(next.title || t("defaultTitle", { count: next.changes.length }));
+      setTitle(next.title || t("skillPr.defaultTitle", { count: next.changes.length }));
     }
   }
 
@@ -124,7 +124,7 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
         show(null);
       } else show(result.draft);
     } catch (e) {
-      setError(getErrorMessage(e, t("failed")));
+      setError(getErrorMessage(e, t("skillPr.failed")));
 
       if (request.action !== "status") {
         try {
@@ -153,7 +153,7 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
 
       if (saved === "pr") await run({ action: "status" });
     } catch (e) {
-      setError(getErrorMessage(e, t("failed")));
+      setError(getErrorMessage(e, t("skillPr.failed")));
     } finally {
       setBusy("");
     }
@@ -172,7 +172,7 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
         if (current) restore(saved);
       })
       .catch((e) => {
-        if (current) setError(getErrorMessage(e, t("failed")));
+        if (current) setError(getErrorMessage(e, t("skillPr.failed")));
       });
 
     return () => {
@@ -195,7 +195,7 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
   return (
     <>
       <div className="app-toolbar">
-        <div className="app-segmented" role="group" aria-label={t("workflow")}>
+        <div className="app-segmented" role="group" aria-label={t("skillPr.workflow")}>
           {(["direct", "pr"] as const).map((value) => (
             <button
               key={value}
@@ -204,12 +204,12 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
               disabled={!mode || !!busy || locked || mode === value || (!!draft && !draft.url)}
               onClick={() => void switchMode(value)}
             >
-              {t(value)}
+              {value === "direct" ? t("skillPr.direct") : t("skillPr.pr")}
             </button>
           ))}
         </div>
         <span role="status" className="text-xs text-muted">
-          {busy ? t(busy) : mode === "pr" && t("isolated")}
+          {busy ? t(`skillPr.${busy}`) : mode === "pr" && t("skillPr.isolated")}
         </span>
         {busy === "prepare" && (
           <button
@@ -219,7 +219,7 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
               setBusy("cancelling");
             }}
           >
-            {t("cancel")}
+            {t("skillPr.cancel")}
           </button>
         )}
       </div>
@@ -227,7 +227,7 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
         <div role="alert" className="break-words text-sm text-danger">
           {error}{" "}
           <button className={secondary} disabled={!!busy} onClick={() => void switchMode()}>
-            {t("reload")}
+            {t("skillPr.reload")}
           </button>
         </div>
       )}
@@ -236,27 +236,27 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
         <section className="app-panel space-y-4 p-4 text-sm">
           <h2 tabIndex={-1} ref={heading} className="app-page-title flex items-center gap-2">
             <GitPullRequest size={18} />
-            {draft?.url ? t("created") : draft ? t("review") : t("choose")}
+            {draft?.url ? t("skillPr.created") : draft ? t("skillPr.review") : t("skillPr.choose")}
           </h2>
           <fieldset disabled={!!busy} className="min-w-0 space-y-4">
             {!draft ? (
               <>
                 <label className="flex items-center gap-2">
-                  {t("remote")}
+                  {t("skillPr.remote")}
                   <select
                     className="app-input"
                     value={remote}
                     onChange={(e) => setRemote(e.target.value)}
                   >
-                    <option value="">{t("selectRemote")}</option>
+                    <option value="">{t("skillPr.selectRemote")}</option>
                     {remotes.map((name) => (
                       <option key={name}>{name}</option>
                     ))}
                   </select>
                 </label>
-                {!remotes.length && !busy && <p>{t("noRemote")}</p>}
+                {!remotes.length && !busy && <p>{t("skillPr.noRemote")}</p>}
                 <fieldset className="flex flex-wrap gap-3">
-                  <legend className="app-section-title mb-2">{t("agents")}</legend>
+                  <legend className="app-section-title mb-2">{t("skillPr.agents")}</legend>
                   {available.map((a) => (
                     <label key={a.key}>
                       <input
@@ -267,19 +267,19 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
                       {a.display_name}
                     </label>
                   ))}
-                  {!available.length && t("noAgents")}
+                  {!available.length && t("skillPr.noAgents")}
                 </fieldset>
                 <div className="app-toolbar">
                   <input
                     type="search"
                     className="app-input"
-                    aria-label={t("search")}
-                    placeholder={t("search")}
+                    aria-label={t("skillPr.search")}
+                    placeholder={t("skillPr.search")}
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                   />
                   <button className={secondary} onClick={() => setSelected([])}>
-                    {t("clear", { count: selected.length })}
+                    {t("skillPr.clear", { count: selected.length })}
                   </button>
                 </div>
                 <div className="max-h-80 divide-y divide-border-subtle overflow-y-auto">
@@ -297,7 +297,7 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
                       </span>
                     </label>
                   ))}
-                  {!filtered.length && t("none")}
+                  {!filtered.length && t("skillPr.none")}
                 </div>
                 <button
                   className={primary}
@@ -306,7 +306,7 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
                     void run({ action: "prepare", skills: selected, agents: chosen, remote })
                   }
                 >
-                  {t("preview", { count: selected.length })}
+                  {t("skillPr.preview", { count: selected.length })}
                 </button>
               </>
             ) : (
@@ -317,7 +317,7 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
                     {draft.base_commit.slice(0, 8)}
                   </p>
                   <p className="text-muted">
-                    {t("agents")} ·{" "}
+                    {t("skillPr.agents")} ·{" "}
                     {draft.agents
                       .map((key) => targets.find((a) => a.key === key)?.display_name ?? key)
                       .join(", ")}
@@ -325,30 +325,34 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
                   {(!draft.url || error) && (
                     <p className="select-text font-mono text-xs">{draft.path}</p>
                   )}
-                  {!draft.url && (retry || draft.phase === "checkout") && <p>{t("resume")}</p>}
+                  {!draft.url && (retry || draft.phase === "checkout") && (
+                    <p>{t("skillPr.resume")}</p>
+                  )}
                 </div>
                 {!!warnings.length && (
                   <p role="alert" className="app-panel-muted break-all p-3">
-                    {t("warnings")} {warnings.join(", ")}
+                    {t("skillPr.warnings")} {warnings.join(", ")}
                   </p>
                 )}
                 {draft.url ? (
                   <div className="app-toolbar">
                     <button className={primary} onClick={() => void openUrl(draft.url!)}>
-                      {t("open")}
+                      {t("skillPr.open")}
                     </button>
                     <button className={secondary} onClick={() => void run({ action: "status" })}>
-                      {t("reload")}
+                      {t("skillPr.reload")}
                     </button>
                   </div>
                 ) : (
                   <>
-                    {review && !draft.changes.length && <p role="status">{t("identical")}</p>}
+                    {review && !draft.changes.length && (
+                      <p role="status">{t("skillPr.identical")}</p>
+                    )}
                     {draft.changes.map((c) => (
                       <div key={c.id} className="app-panel-muted p-3">
                         <details open>
                           <summary className="cursor-pointer font-medium">
-                            {c.name} · {c.replace ? t("update") : t("add")}
+                            {c.name} · {c.replace ? t("skillPr.update") : t("skillPr.add")}
                           </summary>
                           <pre
                             tabIndex={0}
@@ -366,7 +370,7 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
                                   checked={replace.includes(c.id)}
                                   onChange={() => setReplace(toggle(replace, c.id))}
                                 />{" "}
-                                {t("replace", { name: c.name })}
+                                {t("skillPr.replace", { name: c.name })}
                               </label>
                             )}
                             <button
@@ -383,7 +387,7 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
                                 )
                               }
                             >
-                              {t("skip", { name: c.name })}
+                              {t("skillPr.skip", { name: c.name })}
                             </button>
                           </div>
                         )}
@@ -391,7 +395,7 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
                     ))}
                     {(review || retry) && !!draft.changes.length && (
                       <label className="block">
-                        {t("title")}
+                        {t("skillPr.title")}
                         <input
                           className="app-input mt-2 w-full"
                           disabled={!!retry}
@@ -403,11 +407,11 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
                     <div className="app-toolbar">
                       {draft.phase !== "creating" && (
                         <button className={secondary} onClick={() => void refresh()}>
-                          {t("refresh")}
+                          {t("skillPr.refresh")}
                         </button>
                       )}
                       <button className={secondary} onClick={() => setDiscard(true)}>
-                        {t("discardDraft")}
+                        {t("skillPr.discardDraft")}
                       </button>
                       {(review || retry) && (
                         <button
@@ -424,21 +428,21 @@ export function SkillWorkflow({ hostId, projectId, direct, locked, skills, targe
                             })
                           }
                         >
-                          {retry ? t("retry") : t("confirm")}
+                          {retry ? t("skillPr.retry") : t("skillPr.confirm")}
                         </button>
                       )}
                     </div>
                     {discard && (
                       <div className="app-panel-muted space-y-2 p-3">
-                        <p>{t("keepRemote")}</p>
+                        <p>{t("skillPr.keepRemote")}</p>
                         <button className={secondary} onClick={() => setDiscard(false)}>
-                          {t("cancel")}
+                          {t("skillPr.cancel")}
                         </button>{" "}
                         <button
                           className={secondary}
                           onClick={() => void run({ action: "discard", id: draft.id })}
                         >
-                          {t("discardDraft")}
+                          {t("skillPr.discardDraft")}
                         </button>
                       </div>
                     )}

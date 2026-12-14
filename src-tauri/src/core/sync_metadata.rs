@@ -985,10 +985,9 @@ mod tests {
         let after_restore = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
         assert_eq!(after_restore.name, "my-custom-name");
         assert_eq!(after_restore.description.as_deref(), Some("original"));
-        assert_eq!(
-            fs::read_to_string(installed.central_path.join("SKILL.md")).unwrap(),
-            original
-        );
+        // Git may check out the snapshot with CRLF when core.autocrlf is enabled.
+        let restored = fs::read_to_string(installed.central_path.join("SKILL.md")).unwrap();
+        assert_eq!(restored.replace("\r\n", "\n"), original);
     }
 
     #[test]

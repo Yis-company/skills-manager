@@ -48,6 +48,46 @@ function fixture() {
   return { dir, env, install, hook: join(dir, ".git/hooks/pre-push") };
 }
 
+test("format checks report all missing agent exclusions before formatting", () => {
+  const { dir, env } = fixture();
+
+  for (const file of [
+    "package.json",
+    "scripts/check-skill-exclusions.mjs",
+    ".oxfmtrc.json",
+    ".oxlintrc.json",
+  ]) {
+    copyFileSync(join(root, file), join(dir, file));
+  }
+
+  const track = (path: string) => {
+    const file = join(path, "example", "SKILL.md");
+    mkdirSync(join(dir, path, "example"), { recursive: true });
+    writeFileSync(join(dir, file), "");
+    execFileSync("git", ["add", file], { cwd: dir, env });
+  };
+
+  for (const path of [".agents/skills", ".hermes/skills", ".trae/skills", "skills"]) track(path);
+  const options = { cwd: dir, env, encoding: "utf8" } as const;
+  const check = () => spawnSync(process.execPath, ["scripts/check-skill-exclusions.mjs"], options);
+  expect(check().status).toBe(0);
+
+  track(".extra/skills");
+  const result = spawnSync("bun", ["run", "format:check"], options);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(".oxfmtrc.json is missing .extra/skills/**");
+  expect(result.stderr).toContain(".oxlintrc.json is missing .extra/skills/**");
+
+  const config = join(dir, ".oxfmtrc.json");
+  const format = JSON.parse(readFileSync(config, "utf8"));
+  format.ignorePatterns.push(".extra/**");
+  writeFileSync(config, JSON.stringify(format));
+  const remaining = check();
+  expect(remaining.status).toBe(1);
+  expect(remaining.stderr).not.toContain(".oxfmtrc.json");
+  expect(remaining.stderr).toContain(".oxlintrc.json");
+});
+
 test("CI skips hook installation; removing its guard makes this check fail", () => {
   const f = fixture();
   f.env.CI = "true";
