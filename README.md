@@ -2,18 +2,18 @@
   <img src="assets/icon.png" width="80" />
 </p>
 
-<h1 align="center">Skills Manager</h1>
+<h1 align="center">Agents Manager</h1>
 
 <p align="center">
-  One app to manage AI agent skills across all your coding tools.
+  Manage Skills, Instructions, and MCP connections across coding agents, projects, and SSH hosts.
 </p>
 
 <p align="center">
-  Forked from <a href="https://github.com/xingkongliang/skills-manager">xingkongliang/skills-manager</a> — thanks to its author and contributors for the original work.
+  <a href="https://github.com/Yis-company/skills-manager">Yis-company/skills-manager</a>
 </p>
 
 <p align="center">
-  <img src="assets/demo/library.png" width="800" alt="Skills Manager Library" />
+  <img src="assets/demo/library.png" width="800" alt="Agents Manager Library" />
 </p>
 
 <p align="center"><strong>Install Skills — Marketplace</strong></p>
@@ -36,16 +36,18 @@
 
 ## Features
 
-<p align="center">
-  <img src="assets/diagram-concept-map.png" width="640" alt="Concept map: Library, Preset, Global Workspace, Project Workspace, Agent" />
-</p>
+Agents Manager brings three kinds of reusable resources into one Library: Skills, Instructions, and MCP definitions. The same host selector scopes the Library and Global and Project Workspaces; a remote host keeps its own files and library. See [Agents Manager workflows and CLI](AGENTS-MANAGER.md) for deployment reviews, credential references, recovery, and Sync compatibility.
 
 - **Unified skill library** — Install skills from Git repos, local folders, `.zip` / `.skill` archives, or the [skills.sh](https://skills.sh) marketplace. Everything goes into one central repo, which defaults to `~/.skills-manager` and can be customized in **Settings**.
+- **Instructions** — Edit supported instruction files in place or save reusable bundles with linked documents. Review deployments against the current project before applying them; library edits never silently change deployed files.
+- **MCP connections** — Add definitions manually, import supported configurations, or browse the official MCP Registry. Review commands, arguments, and credential references before saving or deploying. The target agent handles process startup and authentication.
 - **Marketplace** — Browse popular skills from the marketplace and find them with keyword search.
-- **Your agents can manage skills** — Claude Code, Codex, Cursor and the rest can install a skill, deploy it to another agent, or report what is where, by driving Skills Manager instead of writing into an agent's folder behind its back — so sources, presets, update tracking and per-agent state stay intact. The Dashboard sets this up in one click; see [Let your agents manage skills](#let-your-agents-manage-skills).
-- **Presets** — Group skills into named presets. In any workspace, click a preset pill to instantly activate or deactivate all its skills for the current agent scope. Applying a preset is a one-time copy, not a live sync. The sidebar lists all presets for quick access.
-- **Global Workspace** — Each agent gets its own page listing every skill in its global folder — including ones installed outside Skills Manager — so the view always reflects what the agent actually sees. Add or remove skills per agent, or use the All Agents overview to manage every installed agent at once.
+- **Create skills** — Write a new skill straight into the library from the Install page or `skills create`, and optionally add it to agents, a preset or a project on any host.
+- **Your agents can manage skills** — Claude Code, Codex, Cursor and the rest can install a skill, deploy it to another agent, or report what is where, by driving Agents Manager instead of writing into an agent's folder behind its back — so sources, presets, update tracking and per-agent state stay intact. The Dashboard sets this up in one click; see [Let your agents manage skills](#let-your-agents-manage-skills).
+- **Presets** — Group skills into named presets. Library selects the preset you view and edit. In Global Workspace, switch the shared active preset that hosts in Sync follow; review removals before applying. In Project Workspaces, preset actions add or remove skills only in that project. Edited agent copies are preserved for review. The sidebar lists all presets for quick access.
+- **Global Workspace** — Each agent gets its own page listing every skill in its global folder — including ones installed outside Agents Manager — so the view always reflects what the agent actually sees. Add or remove skills per agent, or use the All Agents overview to manage every installed agent at once.
 - **Project Workspaces** — View and manage project-local skill folders for supported agents, compare them with your central library, and sync changes in either direction. Supports nested skill directories and per-agent assignment when exporting.
+- **SSH hosts** — Register remote macOS or Linux hosts in Settings, connect using your existing SSH access, and manage their own library and project paths from the host selector.
 - **Linked Workspaces** — Point to any directory as a skills root — useful for skills that live outside the default agent paths. Managed as a standalone workspace without participating in global preset sync.
 - **Multi-tool sync** — Sync skills to any supported tool via symlink or copy with a single click. Every skill card shows an agent icon badge per enabled agent — click a badge to install or remove that skill for that agent right from the card, with the badge reflecting live sync state.
 - **Add from Library sheet** — In any workspace, click **+ Add Skills** to open a unified picker: search your central library, toggle target agents with always-visible chips (with select-all/clear), and batch-add multiple skills in one click.
@@ -54,7 +56,7 @@
 - **Update tracking** — Check for upstream updates on Git-based skills; re-import local ones.
 - **Skill preview and source inspection** — Read `SKILL.md` / `README.md`, inspect source metadata, and compare local content with the upstream version inside the app.
 - **Custom tools** — Add your own agents/tools with custom skills directories, or override the default path for any built-in tool.
-- **Backup & multi-device sync** — Connect a private GitHub repository with one sign-in (or any Git remote), and the app backs your library up automatically and keeps all connected devices in sync. Merges are skill-aware — a rename on one machine combines cleanly with an edit on another — and true conflicts never block: your local version stays put until you choose keep mine / use remote / keep both. Snapshot versions are restorable at any time.
+- **Sync across hosts** — Share skills, presets, and the active preset through a Git repository. Inspect host state and compare conflicts before resolving them. Deployment state, overrides, journals, catalog caches, and credentials stay local. See [Sync compatibility](AGENTS-MANAGER.md#sync-compatibility).
 - **Activity log & Export Logs** — Install / remove / update / sync operations are recorded locally. Use **Settings → Export Logs** to bundle recent logs and activity history into a single zip for easier issue reports.
 - **Flexible app settings** — Configure repo path, sync mode, theme, text size, language, tray behavior, proxy, Git remote, update checks, and the order agents appear throughout the app — all in one place.
 - **In-app updates** — The app tells you when a new version is out and installs it for you on macOS and Windows. Nothing downloads or installs on its own: checking only notifies, and installing and restarting each take a click.
@@ -63,7 +65,7 @@
 
 ### macOS
 
-Download the `.dmg` for your Mac from the [latest release](https://github.com/Yis-company/skills-manager/releases/latest).
+Download the `.dmg` for your Mac from the [latest release](https://github.com/A-and-Brian/skills-manager/releases/latest).
 
 Releases aren't notarized by Apple yet, so the first time you open the app macOS says it "is damaged and can't be opened". After dragging it to Applications, run this once:
 
@@ -75,63 +77,48 @@ Updates installed from inside the app don't need this.
 
 ### Windows and Linux
 
-Download the installer for your platform from the [latest release](https://github.com/Yis-company/skills-manager/releases/latest): `.exe` or `.msi` for Windows, and `.AppImage`, `.deb`, or `.rpm` for Linux (x64 and arm64).
+Download the installer for your platform from the [latest release](https://github.com/A-and-Brian/skills-manager/releases/latest): `.exe` or `.msi` for Windows, and `.AppImage`, `.deb`, or `.rpm` for Linux (x64 and arm64).
 
 Every installer ships the CLI inside the app — see [Where the binary lives](#where-the-binary-lives).
 
 ## Quick Start
 
-1. Install skills from local folders, Git repositories, archives, or the marketplace.
-2. Open **Global Workspace** from the sidebar and pick an agent (e.g. Claude Code).
-3. Click a **Preset** pill to activate its skills for that agent, or use **+ Add Skills** to pick from your library and toggle target agents inline. Active presets show a ✓; partial installs show a count badge.
-4. To manage project-local skills, open a **Project Workspace** and use the same preset pills or the **+ Add Skills** picker with its multi-agent target selector.
-5. Configure agent paths, custom tools, theme, proxy, and Git preferences in **Settings**.
-6. If you want history or multi-machine sync, open **Backup** in the sidebar and click **Sign in with GitHub** — backup and cross-device sync run automatically from then on.
+1. Add Skills from local folders, Git repositories, archives, or the marketplace; create or import Instructions and MCP definitions in the Library.
+2. Choose a local or registered SSH host, then open Global Workspace or a Project Workspace and select the agent and resources to deploy.
+3. Review instruction and MCP deployment previews before applying them. Use presets or **+ Add Skills** to manage skills in a workspace.
+4. Open **Sync** to connect the shared library, review participating hosts, and inspect history.
 
 ## Let your agents manage skills
 
-Claude Code, Codex, Cursor and the rest can install a skill, deploy it to another agent, or report what is where — by driving Skills Manager rather than writing into an agent's folder behind its back. That is what keeps source metadata, preset membership, update tracking and cross-agent deployment state intact.
+Claude Code, Codex, Cursor and the rest can install a skill, deploy it to another agent, or report what is where — by driving Agents Manager rather than writing into an agent's folder behind its back. That is what keeps source metadata, preset membership, update tracking and cross-agent deployment state intact.
 
 The Dashboard offers a one-time setup: pick the agents that should be able to do it, and the app installs the [`manage-skills`](skills/manage-skills/SKILL.md) skill and deploys it to exactly those. Afterwards it is an ordinary library skill — adding or removing an agent is the agent badge row on its own card. No PATH setup is involved: the app publishes a copy of its CLI where agents look for it.
 
-It is also an ordinary published skill, so it can be installed without the app:
+It is also published as a skill, so it can be installed without the app:
 
 ```bash
-npx skills add Yis-company/skills-manager
+npx skills add A-and-Brian/skills-manager
 ```
 
-## Backup & Multi-Device Sync
+## Sync across hosts
 
-The **Backup** page (sidebar) keeps your skill library versioned in a Git repository. One device gets versioned backup with restorable snapshots; several devices connected to the same repository stay in sync with each other automatically. The remote stays a plain Git repository — you can `git clone` it anywhere, no lock-in.
+Open **Sync** to connect the shared library through a Git remote and inspect each participating host. Hosts follow the same skills, presets, and shared active preset; each applies changes on its next successful sync. Selecting a preset in Library only changes what you view and edit.
 
-### Connect
-
-- **Sign in with GitHub** (recommended): an 8-digit device-flow sign-in creates a private `skills-manager-backup` repository for you. The token is stored in the OS keychain — never in files or the repo config.
-- **Advanced**: paste any Git URL (HTTPS + PAT, SSH, self-hosted) under **Settings → Git Sync Configuration**.
-- On a new machine with an empty library, the first launch asks: **start fresh, or restore from a backup?**
-
-### How syncing works
-
-- **Automatic**: local changes are committed and pushed in the background a couple of minutes after you stop editing; updates pushed by your other devices are merged in and pushed back automatically. **Back Up Now** is always available for an immediate run, and every backup in the history shows which device made it.
-- **Skill-aware merging**: changes are merged per skill, not per text line — renaming a skill on one machine combines cleanly with editing its content on another.
-- **Conflicts never block or overwrite**: if the same skill was edited on two devices at once, everything else syncs normally while that skill keeps your local version and appears under **Needs attention** (also badged on its card in the Library). Pick **keep mine / use remote / keep both** — a safety snapshot is taken before any choice is applied, so every decision is undoable.
-- **Snapshots & restore**: manual backups create snapshot versions; open the Backup page history to restore any of them. A restore first saves the current state as its own snapshot.
-
-### What's included
-
-Skills, tags, presets, and per-agent skill toggles are backed up. Secrets (API keys, tokens, proxy settings) and machine-specific wiring never leave the machine. Skills over 100 MB stay local and are excluded from backup automatically (labeled on the Backup page). The SQLite database is not in Git — it stores metadata that is rebuilt from the skill files.
-
-### Disconnecting
-
-The Backup page offers three levels: **disconnect this machine** (other devices and remote data untouched), **revoke the GitHub authorization**, or **delete the remote backup** entirely (routed through GitHub's own type-the-name confirmation).
+- **Connect:** use the GitHub sign-in or the repository URL controls in this host's Sync details. Add SSH hosts with your existing SSH access; review the host and join effects before continuing.
+- **Review:** Needs review offers **Compare changes** before choosing a skill, instruction, MCP, or same-name preset outcome. Review the named versions and affected files, then confirm the choice. Changed versions require a fresh review.
+- **Local edits:** edited agent copies remain in place until you compare them and choose **Use Sync version** or **Keep my edit**. Replacing an edited copy preserves it under `edited-backups/` first.
+- **Recover:** Sync history retains recovery points. Inspect the host and selected point before restoring.
+- **Scope:** portable library resources are shared; credentials and host-specific operational state stay local. Unavailable hosts do not provide current evidence about their files. See [workflow and compatibility details](AGENTS-MANAGER.md#sync-compatibility).
 
 ## Supported Tools
 
-54 agents are supported out of the box, including:
+Skill management supports 54 agents out of the box, including:
 
 Claude Code · Codex · Cursor · GitHub Copilot · Gemini CLI · GitLab Duo · OpenCode · OpenClaw · Hermes Agent · OpenHands · Cline · Goose · Windsurf · Continue · Grok · Antigravity · Qwen Code · ZCode · Crush · Kilo Code · Roo Code · Amp · Kiro CLI · Droid · TRAE IDE · Warp · Qoder · CodeBuddy
 
 **Settings** lists them all, leading with the ones detected on your machine. You can also add custom tools there and manage their skills the same way.
+
+Instruction and MCP support varies by agent and scope; see the [capability boundaries](AGENTS-MANAGER.md#mcp-connections).
 
 ## Tech Stack
 
@@ -147,17 +134,36 @@ Claude Code · Codex · Cursor · GitHub Copilot · Gemini CLI · GitLab Duo · 
 
 ### Prerequisites
 
-- Node.js 20.19+ or 22.12+ (required by Vite 7)
-- pnpm (run `corepack enable` to use the version pinned in `package.json`)
-- Rust 1.77.2 or newer
+- Node.js 26.14.0 (the version CI uses; Vite 8 needs 20.19+ or 22.12+)
+- [Bun](https://bun.sh) 1.4.5 (the version pinned in `package.json`) for installing packages and running scripts
+- Rust 1.100.1 or newer
 - [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS
 
 ### Development
 
 ```bash
-pnpm install
-pnpm tauri:dev
+bun install
+bun run tauri:dev
 ```
+
+`bun install` installs a pre-push hook, except in CI (`CI` set). It runs `bun run format:check`,
+`bun run lint`, `bun run typecheck`, `bun run test`, Rust formatting
+(`cargo fmt --check`) and strict Clippy (`cargo clippy --all-targets -- -D
+warnings`). Bun, Node, Rust, rustfmt and Clippy must be available when
+pushing. The checks use the working tree; CI also runs the full build, E2E and
+platform-specific Rust tests.
+
+The installer refuses to overwrite an existing hook or change a configured
+`core.hooksPath`. If you maintain personal hooks, integrate
+`sh scripts/pre-push.sh` into your pre-push hook and run your existing hook
+as well. The installer will continue to refuse the conflict; use
+`bun install --ignore-scripts` when maintaining that integration yourself.
+An install with lifecycle scripts disabled does not install the hook; without
+a conflicting hook, run `bun run prepare` to install it afterwards.
+
+When reporting verification, include every observed failure, its cause, and whether
+the change fixed it. A passing retry alone does not prove repair. Mark unresolved
+failures and checks that were not run explicitly.
 
 ### CLI
 
@@ -165,32 +171,39 @@ The repository includes an agent-friendly CLI built on the same Rust shared core
 
 ```bash
 # Look around
-pnpm cli skills list
-pnpm cli skills show db
+bun run cli skills list
+bun run cli skills show db
+
+# Write a new skill straight into the library, optionally adding it with --agent, --preset or --project
+bun run cli skills create my-skill --description "When to use it" --body-file notes.md
 
 # Install into the library (does NOT deploy to any agent by itself)
-pnpm cli skills install ./my-skill
-pnpm cli skills install https://github.com/foo/bar/tree/main/skills/baz
-pnpm cli skills install vercel-labs/agent-skills@react-best-practices
+bun run cli skills install ./my-skill
+bun run cli skills install https://github.com/foo/bar/tree/main/skills/baz
+bun run cli skills install vercel-labs/agent-skills@react-best-practices
 
 # Put it into the agents that should have it, then check
-pnpm cli skills deploy react-best-practices --agent claude_code --agent codex
-pnpm cli skills status react-best-practices
+bun run cli skills deploy react-best-practices --agent claude_code --agent codex
+bun run cli skills status react-best-practices
 
 # Pull upstream changes, and adopt what an agent already has
-pnpm cli skills check --all
-pnpm cli skills update --all
-pnpm cli skills adopt ~/.claude/skills --dry-run
+bun run cli skills check --all
+bun run cli skills update --all
+bun run cli skills adopt ~/.claude/skills --dry-run
 ```
 
 `--help` on any group or subcommand prints the full surface — the groups below
-each carry more than these examples show, and destructive commands take
-`--dry-run` (and `remove` requires `--yes`).
+each carry more than these examples show. `--dry-run` is available on selected
+commands, including `skills deploy/undeploy/sync/remove/adopt` and
+`presets deploy/undeploy/delete`; check each subcommand's help before using it.
+`skills remove` requires `--yes` for actual deletion.
 
 Available command groups:
 - `repo` — inspect or change the configured base directory
-- `agents` (`tools` alias) — list agents and globally enable or disable them
+- `agents` (`tools` alias) — list agents, globally enable or disable them, and add custom agents (`add-custom`)
 - `skills` — manage the central library and real per-agent deployments (`deploy / undeploy / status`)
+- `instructions` — save, inspect, scan, preview, apply, and recover instruction bundles
+- `mcps` — inspect capabilities, manage definitions, preview deployments, and recover operations
 - `presets` — create, update, delete, organize, deploy, undeploy, and inspect presets
 - `git` — operate on the git-backed `skills/` repository (`clone`, `pull`, `push`, `commit`, `versions`, `restore`)
 
@@ -199,7 +212,21 @@ Extra flags:
 - `--json` — machine-readable output for scripts/agents. Failures print `{"ok": false, "code": …, "message": …}` on stderr with a non-zero exit. A deployment refused because the target is not ours carries the paths as data (`code: "TARGET_CONFLICT"`, `details.conflicts[].path`) so a caller can name the directory in the way instead of quoting a sentence.
 
 ```bash
-pnpm --silent cli --skills-root /path/to/my-skills --json skills list
+bun run --silent cli --skills-root /path/to/my-skills --json skills list
+```
+
+#### Agents inside WSL
+
+The Windows app cannot create links inside WSL, so it can only copy skills there. If your agents live in WSL, run the Linux CLI inside WSL instead — it keeps its own library there and deploys with real symlinks:
+
+```bash
+mkdir -p ~/.local/bin && curl -L -o ~/.local/bin/skills-manager-cli \
+  https://github.com/Yis-company/skills-manager/releases/latest/download/skills-manager-cli-Linux-x64
+chmod +x ~/.local/bin/skills-manager-cli
+export PATH="$HOME/.local/bin:$PATH"
+skills-manager-cli agents add-custom hermes-work --path ~/.hermes/profiles/work/skills
+skills-manager-cli skills install ./my-skill
+skills-manager-cli skills deploy my-skill --agent hermes-work
 ```
 
 #### Where the binary lives
@@ -209,7 +236,7 @@ At startup the app publishes a copy of its own CLI to `~/.skills-manager/bin/ski
 Putting the CLI on your *own* PATH, for typing commands yourself, is separate:
 
 ```bash
-pnpm cli:install
+bun run cli:install
 # equivalent to:
 # cargo install --path src-tauri --bin skills-manager-cli --locked --force
 ```
@@ -222,11 +249,19 @@ Official releases also publish standalone CLI binaries for macOS arm64/x64, Wind
 
 The CLI and desktop app share the same SQLite database and repository lock. The app's filesystem watcher normally refreshes after CLI metadata or deployment changes. If the app was suspended while a command ran, trigger one manual refresh.
 
+#### Updating a remote connection
+
+Remote connections require the CLI version to match the local desktop app. When a connection reports a different version, choose **Review update**, or use the update action after checking the host in Settings. Review the host and versions, then install the matching version and reconnect.
+
+The app downloads the matching macOS or Linux CLI from `Yis-company/skills-manager`, transfers it using your existing SSH access, and selects a separate versioned CLI for that connection. It keeps the remote desktop app, its published CLI, and your skill library in place. No remote internet access or `sudo` is needed. An unpublished version or unsupported platform produces an error without changing the selected CLI.
+
+Desktop update checks and installation also use `Yis-company/skills-manager`. Editing a checkout does not change an already installed app.
+
 ### Build
 
 ```bash
-pnpm tauri:build
-pnpm cli:build
+bun run tauri:build
+bun run cli:build
 ```
 
 ### Changesets and releases
@@ -234,8 +269,8 @@ pnpm cli:build
 Every PR that changes the app (`src/`, `src-tauri/`, `skills/` and similar) needs a changeset, which the **Changeset** check enforces:
 
 ```bash
-pnpm changeset          # pick patch/minor/major and describe the change
-pnpm changeset --empty  # an app change that doesn't need a changelog entry
+bun run changeset          # pick patch/minor/major and describe the change
+bun run changeset --empty  # an app change that doesn't need a changelog entry
 ```
 
 Changes to docs and CI don't need one.
@@ -257,15 +292,15 @@ If the fix needs a code change, merge it with a changeset and release the next v
 
 ## Troubleshooting
 
-[Open an issue](https://github.com/Yis-company/skills-manager/issues), and attach the bundle from **Settings → Export Logs**.
+[Open an issue](https://github.com/A-and-Brian/skills-manager/issues), and attach the bundle from **Settings → Export Logs**.
 
 ## Support
 
-Skills Manager is free and open source. If it saves you time, you can support this fork through [GitHub Sponsors](https://github.com/sponsors/Yis-company) or [buycoffee.to](https://buycoffee.to/yibtam), once a month or as a one-off. Support goes to the work done here since the fork: new features, fixes and releases. It doesn't go to the original project. To support the original author, see [xingkongliang/skills-manager](https://github.com/xingkongliang/skills-manager).
+Skills Manager is free and open source. If it saves you time, you can support this fork through [GitHub Sponsors](https://github.com/sponsors/A-and-Brian) or [buycoffee.to](https://buycoffee.to/yibtam), once a month or as a one-off. Support goes to the work done here since the fork: new features, fixes and releases. It doesn't go to the original project. To support the original author, see [xingkongliang/skills-manager](https://github.com/xingkongliang/skills-manager).
 
 ## Credits
 
-Skills Manager began as a fork of [xingkongliang/skills-manager](https://github.com/xingkongliang/skills-manager). Most of the app — and the history in [CHANGELOG.md](CHANGELOG.md) up to 1.40.0 — is their work.
+Agents Manager builds on [skills-manager by xingkongliang](https://github.com/xingkongliang/skills-manager). We thank the original author and contributors for their work.
 
 ## License
 
