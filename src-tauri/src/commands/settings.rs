@@ -192,7 +192,7 @@ pub async fn check_app_update(
         let fallback_url = app_release::releases_url();
         let release_url = resp["html_url"]
             .as_str()
-            .unwrap_or("https://github.com/A-and-Brian/skills-manager/releases")
+            .unwrap_or(&fallback_url)
             .to_string();
 
         let has_update = version_gt(&latest_version, &current_version);
