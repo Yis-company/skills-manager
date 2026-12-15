@@ -13,6 +13,7 @@ const PROMPT_SETTING_KEY = "agent_control_setup_prompt";
 
 /** The library skill that teaches an agent to drive Skills Manager. */
 const SKILL_NAME = "manage-skills";
+
 const SKILL_SOURCE = "https://github.com/Yis-company/skills-manager/tree/main/skills/manage-skills";
 
 /**
@@ -67,16 +68,20 @@ export function AgentControlSetupCard() {
   const enable = async () => {
     if (busy || selected.length === 0) return;
     setBusy(true);
+
     try {
       await api.installGit(SKILL_SOURCE);
       const skills = await api.getManagedSkills();
       const installed = skills.find((skill) => skill.name === SKILL_NAME);
+
       if (!installed) {
         throw new Error(t("agentControl.errorNotFound"));
       }
+
       for (const key of selected) {
         await api.syncSkillToTool(installed.id, key);
       }
+
       toast.success(t("agentControl.done", { count: selected.length }));
       await api.setSettings(PROMPT_SETTING_KEY, "installed").catch(() => {});
     } catch (e) {
@@ -106,6 +111,7 @@ export function AgentControlSetupCard() {
               <div className="flex flex-wrap gap-1.5">
                 {candidates.map((tool) => {
                   const on = selected.includes(tool.key);
+
                   return (
                     <button
                       key={tool.key}
