@@ -1,6 +1,49 @@
 {
+  "skillPr": {
+    "workflow": "Skill workflow",
+    "direct": "Direct",
+    "pr": "Pull request",
+    "status": "Checking draft…",
+    "prepare": "Preparing isolated checkout…",
+    "review": "Review skill changes",
+    "publish": "Publishing changes…",
+    "discard": "Discarding draft…",
+    "failed": "Could not complete the skill request.",
+    "reload": "Reload",
+    "isolated": "Uses the remote default branch. Your checkouts stay untouched.",
+    "cancel": "Cancel",
+    "cancelling": "Cancelling after the current operation…",
+    "created": "Pull request ready",
+    "resume": "If a Git hook needs dependencies, install them in the draft folder above and retry. Discarding only removes the local draft.",
+    "choose": "Add or update library skills",
+    "remote": "GitHub remote",
+    "selectRemote": "Choose a remote",
+    "noRemote": "A github.com remote is required.",
+    "agents": "Target agents",
+    "noAgents": "Enable an installed agent to continue.",
+    "search": "Find a library skill",
+    "clear": "Clear selection ({{count}})",
+    "none": "No matching library skills.",
+    "preview_one": "Preview 1 skill",
+    "preview_other": "Preview {{count}} skills",
+    "warnings": "Before pulling a merge, check these local paths and move conflicting files or links aside.",
+    "open": "View on GitHub",
+    "identical": "No changes. The selected skills already match the base.",
+    "update": "Update",
+    "add": "Add",
+    "replace": "Replace {{name}}",
+    "skip": "Skip {{name}}",
+    "title": "Commit and pull request title",
+    "defaultTitle_one": "Update 1 project skill",
+    "defaultTitle_other": "Update {{count}} project skills",
+    "refresh": "Refresh review",
+    "discardDraft": "Discard local draft",
+    "retry": "Retry publication",
+    "confirm": "Commit, push and open PR",
+    "keepRemote": "Discard this temporary checkout? Any published branch and PR will remain on GitHub."
+  },
   "app": {
-    "name": "Skills Manager"
+    "name": "Agents Manager"
   },
   "sidebar": {
     "dashboard": "Dashboard",
@@ -8,7 +51,7 @@
     "globalWorkspace": "Global Workspace",
     "lobsterAgents": "Lobster Agents",
     "installSkills": "Install Skills",
-    "backup": "Backup",
+    "backup": "Sync",
     "presets": "Presets",
     "newPreset": "New Preset",
     "projects": "Project Workspaces",
@@ -17,16 +60,16 @@
   },
   "help": {
     "eyebrow": "Guide",
-    "title": "Quick Start for Skills Manager",
-    "description": "Fastest path: install skills → open Global Workspace → click a Preset pill to activate. Press ⌘K anytime for the command palette. Use Project Workspaces, Git backup, and Settings as needed.",
+    "title": "Quick Start for Agents Manager",
+    "description": "Install resources into the Library, choose a preset to edit, then use Global or Project Workspaces to manage what agents load. Open Sync for shared host state. Press ⌘K for navigation and this guide.",
     "items": {
       "workflows": {
         "title": "Recommended Workflows",
-        "description": "Single-agent: install skills → open Global Workspace → click a Preset pill to activate, or hit + Add Skills to pick from your library and toggle target agents inline. Multi-project: open a Project Workspace and use the same Preset pills or + Add Skills picker for that project's agents. Multi-machine: turn on Git Backup in Settings to sync your library across devices."
+        "description": "Library: choose a viewed preset and edit its membership. Global Workspace: switch the shared active preset or add a skill to an agent. Project Workspace: add or remove preset skills for that project. Sync: join hosts to a shared library; each follows the shared active preset on its next successful sync."
       },
       "presets": {
         "title": "Presets",
-        "description": "Group skills into named presets. In any workspace, click a Preset pill to instantly activate or deactivate all its skills for the current agent scope. Active presets show ✓; partially installed ones show a count. Applying a preset is a one-time copy — not a live sync."
+        "description": "The viewed preset is the one you inspect and edit in Library; selecting it does not switch agents. The shared active preset determines what agents load on hosts in Sync. Switching can remove skills added directly; review the affected host and agent changes first. Project preset actions only add or remove skills in that project. Edited copies are preserved for review."
       },
       "install": {
         "title": "Install Skills",
@@ -34,23 +77,23 @@
       },
       "sync": {
         "title": "Library",
-        "description": "Browse all installed skills with bulk tag editing and per-agent sync toggles. Filter by source or tag — including an Untagged pill to surface skills missing labels. Click an agent icon on any skill card to install or remove that skill for that agent in one click; the always-visible delete button removes a skill from the central library. Click the card itself to view docs, version history, and agent sync details."
+        "description": "Browse Skills, Instructions and MCP definitions. In preset indicates membership in the viewed preset; On agents shows actual skill presence. Open a skill to inspect its source and content. Adding a skill to the library does not by itself add it to an agent."
       },
       "global": {
         "title": "Global Workspace",
-        "description": "Each agent gets its own page listing every skill in its global folder — including ones installed outside Skills Manager — so the view matches what the agent actually sees. Use + Add Skills to pull from your central library with inline target-agent chips, or use the All Agents overview to manage every installed agent at once. Skills that only exist in an agent folder can be deleted directly from the card."
+        "description": "Each agent gets its own page listing every skill in its global folder — including ones added outside Agents Manager — so the view matches what the agent actually sees. Use + Add Skills to pull from your central library with inline target-agent chips, or use the All Agents overview to manage every installed agent at once. Skills that only exist in an agent folder can be deleted directly from the card."
       },
       "projects": {
         "title": "Project Workspaces",
         "description": "Link a project to browse per-agent local skill folders, compare with the central library, and import or export changes. Use Preset pills to activate skill groups, or open + Add Skills to pick from your library with a multi-agent target picker."
       },
       "backup": {
-        "title": "Backup & Sync",
-        "description": "Sign in with GitHub once on the Backup page — backups then run automatically, and devices connected to the same repository stay in sync with each other. If the same skill is edited on two devices, it shows up under \"Needs attention\" with three choices (keep mine / use remote / keep both); a safety snapshot precedes every choice. Secrets and machine-specific settings are never backed up."
+        "title": "Sync",
+        "description": "Open Sync to connect the shared library and inspect participating hosts. Needs review lets you compare conflicting versions before choosing what to keep. History provides recovery points. Credentials and host-specific operational data stay local."
       },
       "settings": {
         "title": "Settings",
-        "description": "Manage agent paths and toggles, add custom agents, drag to reorder how agents appear across the app, change sync mode, theme, text size, language, proxy, Git remote, AI search key, and check for app updates. Use Export Logs to bundle recent logs and install/remove/update/sync activity into a single zip when filing an issue."
+        "description": "Manage agent paths and toggles, add custom agents, drag to reorder how agents appear across the app, change how skills are added to agents, theme, text size, language, proxy, Git remote, AI search key, and check for app updates. Use Export Logs to bundle recent logs and install/remove/update/sync activity into a single zip when filing an issue."
       }
     }
   },
@@ -72,17 +115,17 @@
     "greeting": "Hello!",
     "summary": "{{skills}} Skills in Library · {{agents}} Agents connected · {{projects}} Projects",
     "librarySkills": "Library Skills",
-    "syncCoverage": "Sync Coverage",
+    "syncCoverage": "Skills on Agents",
     "connectedAgents": "Connected Agents",
-    "synced": "Synced",
-    "notSynced": "Not synced",
+    "synced": "On agents",
+    "notSynced": "Not on any agent",
     "scanImport": "Scan & Import Local Skills",
     "installNew": "Install New Skills",
     "recentActivity": "Recent Activity"
   },
   "agentControl": {
     "title": "Let your agents manage skills",
-    "body": "Let Claude Code, Codex and others install and deploy skills for you, with sources and deployment state still tracked here.",
+    "body": "Let Claude Code, Codex and others install skills and add them to agents for you. Sources and agents are still tracked here.",
     "cta": "Set up",
     "pickAgents": "Which agents should be able to do this",
     "confirm": "Enable for {{count}}",
@@ -92,9 +135,128 @@
     "errorNotFound": "The management skill installed but could not be found in the library.",
     "errorGeneric": "Could not set this up."
   },
+  "mcpRegister": {
+    "title": "Connect agents over MCP",
+    "body": "Register Agents Manager's MCP server with Codex or Claude Code on this computer, so they can set up projects for you.",
+    "added": "Registered with {{agent}}",
+    "unchanged": "Already registered with {{agent}}",
+    "errorGeneric": "Could not register the MCP server."
+  },
+  "sync": {
+    "overview": "Overview",
+    "needsReview": "Needs review",
+    "hosts": "Hosts",
+    "thisHost": "this host",
+    "thisComputer": "this computer",
+    "neverSynced": "Not synced yet",
+    "recentChanges": "Recent changes",
+    "lastSync": "last sync {{when}}",
+    "syncNow": "Sync now",
+    "pause": "Pause",
+    "resume": "Resume",
+    "openHost": "Open host",
+    "noChanges": "No changes from this host yet.",
+    "tabs": {
+      "log": "Agent log",
+      "history": "Changes from this host",
+      "details": "Details"
+    },
+    "review": {
+      "empty": "Nothing needs review.",
+      "desc": "Choices are recorded in Sync. Each host applies them on its next pull, even when it isn't connected.",
+      "skill": "Skill changed on two hosts",
+      "instructions": "Instructions changed on two hosts",
+      "mcps": "MCP changed on two hosts",
+      "changedOnBoth": "Changed on {{one}} and on {{other}}.",
+      "anotherHost": "another host",
+      "keep": "Keep {{host}}'s version",
+      "keepBoth": "Keep both",
+      "preset": "Preset added on two hosts with one name",
+      "sameName": "Renamed to stay apart from {{other}}.",
+      "combine": "Combine into {{other}}",
+      "keepOnly": "Keep only {{name}}"
+    },
+    "log": {
+      "empty": "Nothing has changed on this host's agents yet.",
+      "edited": "{{item}} on {{agent}}: Edited here. Sync has a newer version.",
+      "editedLeft": "{{item}} on {{agent}}: Edited here. Sync no longer puts it on this agent.",
+      "useSync": "Use Sync version",
+      "keepMine": "Keep my edit",
+      "agent_deploy": "Added {{item}} to {{agent}}",
+      "agent_deploy_failed": "Couldn't add {{item}} to {{agent}}: {{detail}}",
+      "agent_remove": "Removed {{item}} from {{agent}}",
+      "agent_flag": "{{item}} on {{agent}}: Edited here",
+      "agent_review_failed": "{{item}} on {{agent}} needs review: {{detail}}",
+      "agent_resolve_edit": "{{item}} on {{agent}}: {{detail}}",
+      "loadFailed": "Could not load this host’s agent log.",
+      "retry": "Retry log"
+    },
+    "details": {
+      "runner": "Automatic sync",
+      "timer": "systemd timer, every 5 minutes",
+      "onConnect": "Only when the app connects, or on Sync now",
+      "access": "Access",
+      "deployKey": "Deploy key “{{key}}”",
+      "notInSync": "Not in Sync",
+      "preJoinCopy": "Copy from before joining",
+      "undoJoin": "Undo join",
+      "undoConfirm": "Put back the library and database from {{copy}} and leave Sync? The copy is kept.",
+      "undone": "Join undone. This host has left Sync.",
+      "deleteBackup": "Delete backup",
+      "dangerZone": "Remove",
+      "removeHost": "Remove host…"
+    },
+    "add": {
+      "title": "Add host",
+      "desc": "A machine you reach over SSH. It gets its own access to Sync and keeps syncing while this app is closed.",
+      "name": "Name",
+      "target": "SSH target",
+      "start": "Connect and add",
+      "settingUp": "Setting up {{name}}",
+      "settingUpShort": "setting up",
+      "join": "Join Sync",
+      "another": "Add another host",
+      "startOver": "Start over",
+      "pasteKey": "GitHub didn't take the key from this app. Add it to the Sync repository under Settings › Deploy keys as “{{title}}”, with write access:",
+      "copyKey": "Copy key",
+      "openDeployKeys": "Open Deploy keys",
+      "added": "I've added it",
+      "steps": {
+        "connect": "Connect over SSH",
+        "install": "Install the Agents Manager CLI",
+        "access": "Give the host access to Sync",
+        "preview": "Review what joining changes",
+        "join": "Join Sync and turn on automatic sync",
+        "apply": "Apply the active preset"
+      }
+    },
+    "kinds": {
+      "skill": "skill",
+      "preset": "preset",
+      "instruction": "instruction",
+      "mcp": "MCP",
+      "agent": "agent"
+    },
+    "preview": {
+      "remoteEmpty": "Sync is empty: this host starts it.",
+      "localEmpty": "This host has nothing yet: it takes Sync as it is.",
+      "adds": "Adds to Sync: {{items}}.",
+      "replaced": "Sync's version replaces: {{items}}.",
+      "activePreset": "Active preset: {{preset}}.",
+      "undo": "A copy from before joining is kept, so you can undo the join."
+    },
+    "notice": {
+      "title": "Backup is now Sync",
+      "hosts": "Your other hosts can join and share this library and its presets.",
+      "presets": "Switching a preset now switches it on every host.",
+      "agents": "Nothing changes on your agents until you switch.",
+      "dismiss": "Dismiss"
+    },
+    "editedHere": "Edited here"
+  },
   "backup": {
-    "title": "Backup",
-    "subtitle": "Connect once, then back up or restore your skill library from one place.",
+    "title": "Sync",
+    "subtitle": "Share your library and presets with your other hosts.",
     "status": {
       "loading": "Checking backup status",
       "loadingDesc": "Reading the local library and remote backup state.",
@@ -130,9 +292,7 @@
       "keepLocal": "Keep mine",
       "useRemote": "Use remote",
       "keepBoth": "Keep both",
-      "resolved": "Conflict resolved — safety snapshot {{tag}} saved.",
-      "blockedBothDevices": "The same skill has an unresolved conflict on both devices. Resolve it on either device first, then sync again.",
-      "autoPaused": "Remote updates touching these skills resume automatically after you decide; sync manually to pick everything up now."
+      "resolved": "Conflict resolved. The version before it stays in the history."
     },
     "connection": {
       "title": "Connection",
@@ -158,7 +318,7 @@
       "repoLabel": "Repository name",
       "connect": "Connect",
       "connecting": "Connecting…",
-      "connectedRestored": "Connected — existing backup restored.",
+      "connectedRestored": "Connected — joined the existing backup. Your own items were added, and a copy from before joining is kept.",
       "repoCreated": "Created private repository {{repo}}.",
       "tokenHint": "Create a token on GitHub (repo scope, pre-filled)",
       "errorToken": "GitHub rejected the token. Check that it hasn't expired and was copied completely.",
@@ -179,7 +339,7 @@
     },
     "history": {
       "title": "Backup History",
-      "empty": "No visible snapshots yet. Run a backup to create one."
+      "empty": "No history yet. It starts with the first sync."
     },
     "scope": {
       "title": "Backup Scope",
@@ -221,11 +381,11 @@
       "snapshots": "Snapshots"
     },
     "credentialsMigrated": "The access token found in your backup URL was moved to the system keychain. It no longer appears in any file.",
-    "restoreSafetyPoint": "Your previous state was saved as snapshot {{tag}} — you can restore it from the history at any time."
+    "restoreSafetyPoint": "Your library before the restore stays in the history, so you can undo it there."
   },
   "firstRun": {
     "title": "Start fresh, or restore from a backup?",
-    "subtitle": "Your skill library is empty. If you already back up skills on another machine, paste the backup repository URL to bring everything here.",
+    "subtitle": "Your skill library is empty. If you already back up skills on another host, paste the backup repository URL to bring everything here.",
     "urlLabel": "Backup repository URL",
     "startFresh": "Start Fresh",
     "restore": "Connect & Restore",
@@ -249,20 +409,21 @@
     "synced": "Synced",
     "sync": "Sync",
     "unsync": "Unsync",
-    "enable": "Enable",
-    "enabledButton": "Enabled",
+    "enable": "Add to preset",
+    "enabledButton": "In preset",
     "disable": "Disable",
     "enableForPreset": "Enable for current preset",
     "disableForPreset": "Disable for current preset",
-    "enabledInPreset": "Added to current preset",
-    "disabledInPreset": "Removed from current preset",
-    "inPreset": "Enabled in current preset",
-    "notInPreset": "Not enabled in current preset",
+    "enabledInPreset": "{{name}} added to {{preset}}",
+    "disabledInPreset": "{{name}} removed from {{preset}}",
+    "presetsTitle": "Presets",
+    "inPreset": "In preset",
+    "notInPreset": "Not in preset",
     "remove": "Remove from preset",
     "moreActions": "More actions",
     "dragToReorder": "Drag to reorder",
     "delete": "Delete skill",
-    "deleteConfirm": "Delete skill \"{{name}}\" permanently? This removes its central library files, preset links, and synced agent targets.",
+    "deleteConfirm": "Delete skill \"{{name}}\" permanently? This deletes its central library files and preset links, and removes it from every agent.",
     "deleted": "deleted",
     "viewDoc": "View docs",
     "noSkills": "No skills to display",
@@ -273,7 +434,7 @@
     "currentPresetFallback": "Current preset",
     "presetCount": "{{count}} presets",
     "syncCoverage": "Sync coverage",
-    "syncSummary": "{{synced}} / {{total}} synced",
+    "syncSummary": "On {{synced}} of {{total}} agents",
     "moreAgents": "+{{count}} more",
     "syncMissing": "Sync {{count}}",
     "unsyncSelected": "Unsync {{count}}",
@@ -281,19 +442,18 @@
     "unsyncNothingToDo": "This skill is not synced to any agent yet",
     "syncCompleted": "{{name}} synced to {{count}} agents",
     "unsyncCompleted": "{{name}} unsynced from {{count}} agents",
-    "targetClickInstall": "Click to install",
-    "targetClickUninstall": "Click to uninstall",
-    "targetInstalled": "{{name}} installed to {{agent}}",
-    "targetUninstalled": "{{name}} uninstalled from {{agent}}",
+    "targetClickInstall": "Click to add to agent",
+    "targetClickUninstall": "Click to remove from agent",
+    "targetInstalled": "{{name}} added to {{agent}}",
+    "targetUninstalled": "{{name}} removed from {{agent}}",
     "gitRepoSync": "Sync",
     "gitRepoSyncing": "Syncing…",
     "gitRepoSynced": "Synced",
     "gitRepoUpToDate": "Git up to date",
     "gitRepoNeedRemote": "Set remote first",
     "gitRepoFixSetup": "Fix Sync Setup",
-    "gitSyncSuccessWithVersion": "Sync completed · Snapshot {{tag}}",
-    "needsAttention": "Needs attention",
-    "needsAttentionHint": "This skill has a sync conflict — open the Backup page to resolve it",
+    "needsAttention": "Needs review",
+    "needsAttentionHint": "This skill was changed on two hosts — review it on the Sync page",
     "gitInlineUpToDate": "Git · Up to date",
     "gitInlineNotConfigured": "Git · Backup not set up",
     "gitInlineNeedFix": "Git · Sync setup needs fixing",
@@ -305,13 +465,13 @@
     "gitInlineConflict": "Git · Merge conflict — needs resolution",
     "gitSnapshots": "Snapshots",
     "gitVersionHistory": "Snapshots",
-    "gitVersionLoading": "Loading snapshots…",
+    "gitVersionLoading": "Loading history…",
     "gitVersionEmpty": "No snapshots yet. Run Sync to create one.",
     "gitVersionRestore": "Restore",
     "gitVersionRestoring": "Restoring…",
-    "gitVersionRestoreTitle": "Restore Snapshot",
-    "gitVersionRestoreConfirm": "Restore skill library to {{tag}}? This creates a new restore commit and keeps current history.",
-    "gitVersionRestoreSuccess": "Restored to {{tag}}",
+    "gitVersionRestoreTitle": "Restore from history",
+    "gitVersionRestoreConfirm": "Restore the skill library to how it was on {{when}}? This adds a restore commit and keeps the history.",
+    "gitVersionRestoreSuccess": "Restored to {{when}}",
     "gitVersionRestoreNeedSync": "Restore is local for now. Run Sync to Git to share it with remote.",
     "gitCurrentVersionSnapshot": "Current: {{tag}}",
     "gitCurrentVersionRestored": "Current: restored from {{tag}}",
@@ -334,7 +494,8 @@
     "docTabs": {
       "local": "Local",
       "diff": "Diff",
-      "source": "Source"
+      "source": "Source",
+      "files": "Files"
     },
     "sourceDiffUnavailable": "Source content is unavailable right now",
     "sourceDiff": {
@@ -348,8 +509,11 @@
       "summary": {
         "binary": "Binary file changed",
         "too_large": "File changed but is too large to preview",
-        "permission_only": "Only file permissions changed"
-      }
+        "permission_only": "Only file permissions changed",
+        "omitted": "File changed; too many changes to load its content here"
+      },
+      "collapsedHint": "{{count}} files changed. Click a file to see its changes.",
+      "truncated": "Showing the first {{count}} changed files; more files changed. Updating applies every change."
     },
     "localSource": "Local library",
     "agentCount": "{{count}} agents",
@@ -371,7 +535,8 @@
       "available": "Update available",
       "error": "Check failed",
       "localOnly": "Local source",
-      "sourceMissing": "Source missing"
+      "sourceMissing": "Source missing",
+      "sourceGone": "Upstream removed"
     },
     "updateActions": {
       "check": "Check",
@@ -386,7 +551,7 @@
       "relinked": "Source path relinked",
       "detachSource": "Keep local copy",
       "detachedSource": "Source tracking removed",
-      "alreadyUpToDate": "Skill content unchanged (version synced)",
+      "alreadyUpToDate": "Skill content unchanged (version updated)",
       "removalTitle": "This update removes files",
       "removalMessage": "Updating {{name}} will remove {{count}} file(s) that the new version does not have. If any of them are yours, move them somewhere outside the skill folder first — nothing has changed yet.",
       "removalConfirm": "Update anyway"
@@ -394,15 +559,16 @@
     "gitConfigEntry": "Sync Config",
     "filters": {
       "all": "All",
-      "enabled": "Enabled",
-      "available": "Available"
+      "enabled": "In preset",
+      "available": "Not in preset"
     },
     "sourceFilter": {
       "all": "All Sources",
       "local": "Local",
       "import": "Imported",
       "git": "Git",
-      "skillssh": "skills.sh"
+      "skillssh": "skills.sh",
+      "website": "Website"
     },
     "groupBy": {
       "label": "Group by",
@@ -410,7 +576,8 @@
       "tag": "By tag",
       "source": "By source",
       "agent": "By agent",
-      "creator": "By creator"
+      "creator": "By creator",
+      "repository": "By repository or folder"
     },
     "creator": {
       "label": "Creator",
@@ -425,7 +592,7 @@
       "update_status": "Update status"
     },
     "agentFilter": {
-      "notDeployed": "Not deployed"
+      "notDeployed": "Not on any agent"
     },
     "updateFilter": {
       "update_available": "Update available",
@@ -447,7 +614,8 @@
         "creator": "Creator",
         "tag": "Tag",
         "agent": "Agent",
-        "update": "Update status"
+        "update": "Update status",
+        "repository": "Repository or folder"
       }
     },
     "tags": {
@@ -464,7 +632,12 @@
       "manageHint": "Right-click to rename or delete",
       "tagRenamed": "Tag renamed",
       "tagDeleted": "Tag deleted",
-      "deleteConfirm": "Remove the tag \"{{tag}}\" from all skills?"
+      "deleteConfirm": "Remove the tag \"{{tag}}\" from all skills?",
+      "removeTag": "Remove tag {{tag}}",
+      "showAll": "Show all {{count}}",
+      "showFewer": "Show fewer",
+      "foldedSelected": "({{count}} selected)",
+      "addTagShort": "Add tag"
     },
     "selectMode": "Select",
     "selectedCount": "{{count}} selected",
@@ -474,7 +647,7 @@
     "batchAlreadyUpToDate": "{{count}} skills already up to date",
     "batchUpdateFailed": "{{count}} skills failed to refresh",
     "deleteSelected": "Delete {{count}}",
-    "batchDeleteConfirm": "Delete {{count}} selected skills permanently? This removes their central library files, preset links, and synced agent targets.",
+    "batchDeleteConfirm": "Delete {{count}} selected skills permanently? This deletes their central library files and preset links, and removes them from every agent.",
     "batchDeleted": "{{count}} skills deleted",
     "batchDeleteFailed": "{{count}} skills failed to delete",
     "batchToggleFailed": "{{count}} skills failed to update",
@@ -499,15 +672,58 @@
       "undoRemove": "Click to keep this tag"
     },
     "batchHeldBack": "{{count}} skill(s) were left alone — updating them would remove files ({{names}}). Update them one at a time to see what.",
-    "batchSyncAgents": "Sync to agents ({{count}})",
-    "batchSynced": "Synced {{count}} skill targets",
-    "batchSyncFailed": "{{count}} targets failed to sync",
+    "batchSyncAgents_one": "Add {{count}} skill to agents",
+    "batchSyncAgents_other": "Add {{count}} skills to agents",
+    "batchSynced": "Added {{count}} skill-agent item(s)",
+    "batchSyncFailed": "{{count}} skill-agent item(s) failed to add",
     "batchSyncDialog": {
-      "title": "Sync {{count}} skills to agents",
-      "description": "Pick the target agents. Only skills that are not there yet are added — unsync one at a time from the agent dots on a card.",
-      "apply": "Sync {{count}}",
+      "title_one": "Add {{count}} skill to agents",
+      "title_other": "Add {{count}} skills to agents",
+      "description": "Pick the target agents. Only skills that are not there yet are added — remove from an agent one at a time with the agent dots on a card.",
+      "apply": "Add {{count}}",
       "noAgents": "No installed and enabled agents.",
-      "allSynced": "Every selected skill is already on this agent"
+      "allSynced": "Every selected skill is already on this agent",
+      "onAgent": "{{synced}} / {{total}} on agent"
+    },
+    "viewingPreset": "Viewing preset: {{name}}",
+    "sharedPreset": "Shared active preset: {{name}}",
+    "selectSkill": "Select {{name}}",
+    "view": {
+      "grid": "Grid view",
+      "list": "List view"
+    },
+    "displayOptions": "Display options",
+    "libraryActions": "Library actions",
+    "agentTogglePendingSync": "Pending sync",
+    "agentTogglePendingSyncHint": "Enabled in this preset but not deployed to this agent yet. Click to deploy.",
+    "groupBySource": "Group by source",
+    "sourcePicker": {
+      "label": "Source",
+      "clear": "Clear source filter",
+      "unknownSource": "Unclassified"
+    },
+    "notShownCount": "({{count}} not shown)",
+    "batchSourceGone": "{{count}} skills removed upstream; local copies kept",
+    "batchDeleteConfirmWithHidden": "Delete {{count}} selected skills permanently, including {{hidden}} not shown in the list? This deletes their central library files and preset links, and removes them from every agent.",
+    "detail": {
+      "preset": "Preset",
+      "agents": "Agents",
+      "deployedTo": "Deployed to",
+      "source": "Source",
+      "neverChecked": "Not checked yet",
+      "copyPath": "Copy path",
+      "pathCopied": "Path copied",
+      "revealFolder": "Show in file manager",
+      "filesUnavailable": "The skill's files could not be read",
+      "fileNotFound": "This file is not in the skill",
+      "fileBinary": "Binary file, not shown",
+      "fileTooLarge": "Too large to preview (over 256 KB)",
+      "backToFiles": "Back to files",
+      "noFiles": "This skill has no files",
+      "executable": "exec",
+      "executableHint": "Executable file",
+      "location": "Location",
+      "lastCheckedLabel": "Last checked"
     }
   },
   "install": {
@@ -515,6 +731,27 @@
     "browseMarket": "Leaderboard",
     "localInstall": "Local Install",
     "gitInstall": "Git Install",
+    "createTab": "Create",
+    "create": {
+      "title": "Create a skill",
+      "description": "Write a new skill straight into the library. To change it later, edit its library folder or ask an agent.",
+      "name": "Name",
+      "nameInvalid": "Use up to 64 lowercase letters, digits and single hyphens, like release-notes.",
+      "skillDescription": "Description",
+      "skillDescriptionHint": "Tells agents when to use this skill.",
+      "instructions": "Instructions",
+      "addToAgents": "Add to agents",
+      "noAgents": "No agents are available on this host.",
+      "preset": "Preset",
+      "project": "Project",
+      "optional": "Optional",
+      "none": "None",
+      "submit": "Create skill",
+      "submitting": "Creating...",
+      "success": "{{name}} created",
+      "partialTitle": "{{name}} was created, but some targets failed",
+      "failedTarget": "{{target}}: {{error}}"
+    },
     "hot": "Hot",
     "trending": "Trending",
     "all": "All Time",
@@ -550,9 +787,7 @@
     "toast": {
       "cloning": "Cloning repository...",
       "installing": "Installing {{name}}...",
-      "syncing": "Syncing to tools...",
       "success": "{{name}} installed successfully",
-      "done": "Done",
       "cancelled": "Installation cancelled",
       "timeout": "Installation timed out — check your network",
       "view": "View"
@@ -588,7 +823,7 @@
     },
     "scan": {
       "title": "Scan Local Skills",
-      "initial": "Scan agent skill folders already present on this machine.",
+      "initial": "Scan agent skill folders already present on this host.",
       "summary": "Scanned {{tools}} tool folders and found {{skills}} importable skills.",
       "rescan": "Rescan",
       "scanning": "Scanning local skills...",
@@ -608,17 +843,36 @@
         "pending": "Pending",
         "imported": "Imported"
       }
-    }
+    },
+    "market": {
+      "selectMode": "Select skills",
+      "exitSelectMode": "Cancel selection",
+      "selectAllPage": "Select all on this page",
+      "installSelected": "Install selected ({{count}})",
+      "batchSummary": "Installed {{installed}} of {{total}} skills",
+      "batchFailureDetail": "{{name}}: {{error}}",
+      "refreshError": "The install results were saved, but the library could not be refreshed.",
+      "selectSkill": "Select {{name}}"
+    },
+    "queue": {
+      "progress": "Installing {{current}}/{{total}} — {{name}}",
+      "queued": "Queued",
+      "remove": "Remove {{name}} from the queue",
+      "retry": "Retry failed ({{count}})",
+      "installed_one": "{{name}} installed successfully",
+      "installed_other": "Installed {{count}} skills"
+    },
+    "gitReinstall": "Reinstall"
   },
   "settings": {
     "title": "Settings",
     "categories": {
       "general": "General",
       "agents": "Agents",
-      "library": "Library & Sync",
+      "library": "Library",
       "backup": "Git Backup",
       "network": "Network",
-      "remote": "Remote Hosts",
+      "remote": "Hosts",
       "about": "About"
     },
     "supportedAgents": "Supported Agents",
@@ -644,7 +898,7 @@
     "customAgent": "Custom",
     "addCustomAgent": "New Agent",
     "removeCustomAgent": "Remove custom agent",
-    "removeCustomAgentConfirm": "Remove custom agent \"{{name}}\"? Synced skills will be unlinked.",
+    "removeCustomAgentConfirm": "Remove custom agent \"{{name}}\"? Skills added to it will be unlinked.",
     "agentName": "Agent Name",
     "agentKey": "Agent Key",
     "skillsPath": "Skills Path",
@@ -675,16 +929,18 @@
     "repoPathEmpty": "Enter a central repository path first",
     "repoPathDefaultHint": "Using the default central repository path",
     "repoPathCustomHint": "Using a custom central repository path",
+    "repoPathPendingHint": "Restart the app to move the library to {{path}}. Until then this session keeps using the current location.",
+    "repoPathReconnectPendingHint": "Reconnect to {{name}} to move the library to {{path}}. Until then this session keeps using the current location.",
     "changeDir": "Change Directory",
     "openInFinder": "Open Folder",
     "copyPath": "Copy Path",
     "pathCopied": "Path copied",
-    "syncMode": "Default Sync Mode",
-    "syncModeDesc": "Symlinks are recommended — minimal disk usage with live updates. Applies to both global and project workspaces; note that symlinks in a project point to this machine's central library and won't travel with the repo.",
+    "syncMode": "How skills are added to agents",
+    "syncModeDesc": "Links are recommended — minimal disk usage with live updates. Applies to both global and project workspaces; note that links in a project point to this host's central library and won't travel with the repo.",
     "defaultProjectMode": "Default Mode for New Projects",
     "defaultProjectModeDesc": "Used when you link a project; you can still pick the other mode for each one. Existing projects keep their own mode.",
-    "symlink": "Symlink",
-    "copy": "File Copy",
+    "symlink": "Link",
+    "copy": "Copy",
     "currentPreset": "Current Preset",
     "currentPresetDesc": "Switch the app to another preset and refresh active skills immediately.",
     "theme": "Theme",
@@ -700,7 +956,7 @@
     "textSizeXLarge": "Extra Large",
     "help": "Help",
     "about": "About",
-    "version": "Skills Manager 1.40.0",
+    "version": "Agents Manager 1.50.0",
     "tagline": "Cross-platform. Minimal, efficient, seamless multi-preset switching.",
     "checkUpdate": "Check for Updates",
     "checking": "Checking…",
@@ -712,7 +968,7 @@
     "restartToApply": "Update installed. Restart the app to apply.",
     "restartNow": "Restart Now",
     "viewUpdate": "View",
-    "updateRelocate": "Move Skills Manager to your Applications folder and open it from there to update in place.",
+    "updateRelocate": "Move Agents Manager to your Applications folder and open it from there to update in place.",
     "updateError": "Auto-update failed. Opening download page…",
     "reportIssue": "Report Issue",
     "reportIssueHint": "Copy app/OS info and recent log excerpt to clipboard and open a new GitHub issue",
@@ -723,7 +979,7 @@
     "exportLogsHint": "Bundle recent logs and activity history as a zip in your Downloads folder",
     "exportLogsDone": "Logs exported ({{count}} file(s)). Drag the zip into your GitHub issue.",
     "exportLogsFailed": "Failed to export logs.",
-    "panicBanner": "Skills Manager crashed during the last session ({{time}}).",
+    "panicBanner": "Agents Manager crashed during the last session ({{time}}).",
     "repoWarning_config_unreadable": "The central library config file is unreadable or corrupt, so this session fell back to the default location (~/.skills-manager). If your library looks empty, your data is still at the previously configured path — set “Central Repo Path” back to it.",
     "repoWarning_repo_path_invalid": "The configured central repository path is invalid, so this session fell back to the default location (~/.skills-manager). If your library looks empty, re-set “Central Repo Path” to where your data lives.",
     "repoWarning_migration_incomplete": "Moving your central library to the new location couldn’t finish, so this session is using your existing library at its current location — nothing was lost. To complete the move, open Settings and point “Central Repo Path” at an empty, writable folder (tap Edit to see the destination you chose), then restart. Your current library stays where it is until the move succeeds — don’t delete it.",
@@ -759,8 +1015,6 @@
     "gitDisconnectHint": "Disconnect removes the remote configuration from this machine only. Local skills and the remote repository are kept.",
     "gitEngineGit2": "Built-in Git engine (experimental)",
     "gitEngineGit2Desc": "Use the app's built-in Git engine for HTTPS backup network operations — no system git needed, credentials injected from the keychain. SSH and custom remotes always use system git. Turn off to revert at any time.",
-    "gitMergeEngineObject": "Skill-aware sync merge",
-    "gitMergeEngineObjectDesc": "Default. Merges synced changes per skill instead of per text line: renames combine with edits, and conflicting skills are kept locally and listed on the Backup page for review instead of blocking the sync. Turn off to fall back to the legacy line-based git merge.",
     "gitStartBackup": "Set Up Backup",
     "gitStartHint": "If Remote URL is filled, it will clone from remote; otherwise it initializes a local repository.",
     "gitSetupTitle": "Set Up Git Backup",
@@ -825,6 +1079,7 @@
     "gitErrorRejected": "Remote has new updates. Pull and merge them before syncing.",
     "gitErrorUnrelatedHistories": "Local and remote do not share history. Open Fix Sync Setup to resolve.",
     "gitErrorNoUpstream": "No upstream tracking is set up. Open Fix Sync Setup to resolve.",
+    "gitErrorUpdateRequired": "Another device synced with a newer version of Agents Manager. Update this app to keep syncing.",
     "gitErrorGeneric": "Git operation failed. Check remote URL in Settings and try again.",
     "closeAction": "Close Behavior",
     "closeActionDesc": "Choose what happens when you click the window close button.",
@@ -836,7 +1091,13 @@
     "trayIcon_on": "Show",
     "trayIcon_off": "Hide",
     "trayIconOffHint": "Tray icon is hidden, so closing the window will quit the app.",
-    "repoPathReconnectNotice": "Reconnect to {{name}} to apply the new path and migrate its existing data."
+    "repoPathReconnectNotice": "Reconnect to {{name}} to apply the new path and migrate its existing data.",
+    "repoTargetInsideLibrary": "Choose a folder outside the current library.",
+    "repoTargetNotEmpty": "Choose an empty folder for the library.",
+    "agentIcon": "Icon",
+    "noIcon": "No icon",
+    "changeAgentIcon": "Change icon",
+    "whatsNew": "What's new"
   },
   "closeAction": {
     "title": "Close behavior",
@@ -861,12 +1122,18 @@
     "confirm": "Confirm",
     "delete": "Delete",
     "rename": "Rename",
+    "edit": "Edit",
     "save": "Save",
     "create": "Create",
     "search": "Search",
     "goToSettings": "Settings",
     "expandAll": "Show all",
-    "collapse": "Collapse"
+    "collapse": "Collapse",
+    "close": "Close",
+    "none": "None",
+    "refresh": "Refresh",
+    "diffTooLarge": "Too many lines to compare here",
+    "expand": "Expand"
   },
   "addFromLibrary": {
     "title": "Add from Library",
@@ -894,12 +1161,12 @@
     "add": "Add",
     "installedShort": "Added",
     "projectsTitle": "Project Workspaces",
-    "projectsSummary": "{{installed}} / {{total}} installed",
+    "projectsSummary": "In {{installed}} of {{total}} projects",
     "errors": {
       "noTarget": "Select at least one target agent"
     },
     "status": {
-      "installed": "Installed",
+      "installed": "On agent",
       "conflict": "Name conflict",
       "unavailable": "No target"
     },
@@ -908,7 +1175,12 @@
       "remove": "Click to remove from this agent",
       "conflict": "Rename the skill in your library first",
       "unavailable": "Select a target agent first"
-    }
+    },
+    "removeConfirmTitle": "Remove workspace skill?",
+    "removeConfirm": "Permanently delete \"{{skill}}\" from {{project}} for {{agent}}? Local edits in that copy will be lost. The library copy stays.",
+    "hiddenByFilters": "({{count}} hidden by the current filter)",
+    "addToProject": "Add to project…",
+    "addToAgent": "Add to {{agent}}"
   },
   "preset": {
     "create": "New Preset",
@@ -919,12 +1191,51 @@
     "descPlaceholder": "Briefly describe this preset...",
     "deleteConfirm": "Delete preset \"{{name}}\"? Skills will remain in the central repo.",
     "renamed": "Preset renamed",
+    "updated": "Preset updated",
     "deleted": "Preset deleted",
     "created": "Preset created",
     "switched": "Switched to \"{{name}}\""
   },
   "project": {
     "title": "Project Skills",
+    "git": {
+      "open": "Git",
+      "title": "Project Git",
+      "close": "Close",
+      "localHost": "This host",
+      "host": "Host",
+      "root": "Git root",
+      "branch": "Branch",
+      "targetBranch": "Target branch",
+      "clean": "The repository has no changed files.",
+      "someFilesBlocked": "Some files cannot be committed from this review.",
+      "diffTruncated": "Diff truncated",
+      "commit": "Commit selected files",
+      "messageLabel": "Commit message",
+      "messagePlaceholder": "Commit message",
+      "selectedCount": "{{count}} files selected",
+      "commitSelected": "Commit",
+      "committed": "Commit created.",
+      "push": "Push",
+      "remoteLabel": "Remote",
+      "chooseRemote": "Choose remote",
+      "reviewPush": "Review push",
+      "pushNow": "Push",
+      "pushed": "Push completed.",
+      "pullRequest": "Pull request",
+      "chooseBase": "Choose base branch",
+      "baseBranch": "Base branch",
+      "prTitle": "PR title",
+      "reviewPr": "Review pull request",
+      "createPr": "Create PR",
+      "openPr": "Open PR",
+      "prCreated": "Pull request created.",
+      "createBranch": "Create branch from clean state",
+      "branchPlaceholder": "feature/branch-name",
+      "branchCreated": "Branch created.",
+      "working": "Working…",
+      "refresh": "Refresh"
+    },
     "path": "Project Path",
     "workspaceHint": "Manage local agent skills in this repository and sync them with the Skills Center.",
     "linkedWorkspaceHint": "Manage skills in this linked external workspace without turning it into a global sync target.",
@@ -932,6 +1243,8 @@
     "noSkills": "No skills in this project",
     "noSkillsHint": "No agent skills directories found. Create a skills directory (e.g. .claude/skills/) and add skill folders.",
     "addManual": "Select Repository Directory",
+    "browseScanDir": "Browse for scan directory",
+    "scanRoot": "Root directory to scan",
     "scanDir": "Scan Directory",
     "scanDirPlaceholder": "Enter root directory to scan, e.g. ~/Work",
     "scanResult": "Found {{count}} projects",
@@ -948,7 +1261,7 @@
     "tabManual": "Manual",
     "tabScan": "Scan",
     "tabLinked": "Linked Workspace",
-    "addLinkedHint": "Link an external skills root. It will be managed as a workspace only and will not participate in global preset sync.",
+    "addLinkedHint": "Link an external skills root. It will be managed as a workspace only, and global presets won't change it.",
     "linkedNamePlaceholder": "Workspace name",
     "linkedPathPlaceholder": "Skills directory path",
     "linkedDisabledPathHint": "A sibling directory with the \"-disabled\" suffix will be created automatically for disabled skills.",
@@ -969,6 +1282,10 @@
     "exportTagFilterHint": "Pick one or more tags to bulk-add related skills (e.g. \"frontend\" + \"debug\").",
     "updateCenter": "Update Center",
     "updateProject": "Update Project",
+    "updateAllFromLibrary": "Update All ({{count}})",
+    "updateAllFromLibraryHint": "Update every project skill that has a newer Library version",
+    "updateProjectOutcome": "Project update complete: {{updated}} updated, {{skipped}} skipped for review, {{failed}} failed.",
+    "updateProjectRefreshFailed": "Project skills could not be refreshed from {{count}} source(s). Refresh the project to see the latest state.",
     "importToCenterSuccess": "\"{{name}}\" updated to Skills Center",
     "importFromCenterSuccess": "\"{{name}}\" added to {{count}} project agents",
     "updateCenterSuccess": "\"{{name}}\" updated to Skills Center",
@@ -980,10 +1297,10 @@
     "alreadyInCenter": "In Center",
     "syncStatus": {
       "projectOnly": "Project only",
-      "inSync": "In sync",
-      "projectNewer": "Project newer",
-      "centerNewer": "Center newer",
-      "diverged": "Diverged"
+      "inSync": "Up to date",
+      "projectNewer": "Edited here",
+      "centerNewer": "Update available",
+      "diverged": "Both changed"
     },
     "exportToProject": "Export to Project",
     "enableSkill": "Enable",
@@ -1017,7 +1334,7 @@
     "agentRemoved": "\"{{name}}\" removed from {{agent}}",
     "agentClickAdd": "Click to add",
     "agentClickRemove": "Click to remove",
-    "agentAddRequiresCenter": "{{agent}} can only be added after this skill is synced to the Skills Center",
+    "agentAddRequiresCenter": "{{agent}} can only be added after this skill is in the Skills Center",
     "noSkillsToExport": "No skills available to add to this project",
     "import": "Add",
     "updateSelected": "Add {{count}}",
@@ -1029,12 +1346,12 @@
     "deleteSkill": "Delete skill",
     "deleteSkillConfirm": "Permanently delete skill \"{{name}}\"? This action cannot be undone.",
     "skillDeleted": "\"{{name}}\" deleted",
-    "selectMode": "Select",
+    "selectMode": "Select skills",
     "cancelSelect": "Exit Select",
     "selectedCount": "{{count}} selected",
     "selectHint": "Click skills to select",
-    "deleteSelected": "Delete {{count}}",
-    "batchDeleteConfirm": "Permanently delete {{count}} selected skills? This action cannot be undone.",
+    "deleteSelected": "Remove selected ({{count}})",
+    "batchDeleteConfirm": "Remove {{count}} selected skills from {{project}}? This permanently deletes their project copies across agents, including local-only files. Central library copies are kept.",
     "batchDeleted": "{{count}} skills deleted",
     "batchDeleteFailed": "{{count}} skills failed to delete",
     "batchEnable": "Enable {{count}}",
@@ -1055,7 +1372,7 @@
     "batchTagsFailed": "{{count}} center skills failed to update tags",
     "batchTagScopeNote": "Tags live in the central library, so edits affect every project using these skills. Project-only local skills are left untouched.",
     "agentsButton": "Settings",
-    "agentsButtonHint": "Deploy mode and agents for this project",
+    "agentsButtonHint": "How skills are added, and which agents get them",
     "agentsOverridden": "This skill's agents were chosen by hand, so project-wide agent changes skip it.",
     "useProjectAgents": "Use project agents",
     "useProjectAgentsDone": "\"{{name}}\" now uses the project's agents",
@@ -1083,7 +1400,7 @@
       "saved": "Project agents saved"
     },
     "settings": {
-      "modeLabel": "Deploy mode",
+      "modeLabel": "How skills are added",
       "agentsLabel": "Agents",
       "mode": {
         "link": "Linked to library",
@@ -1116,9 +1433,25 @@
       "lockedReason": "Vendored copy (.agents/skills) — shared by {{agents}}",
       "commitHint": "Commit .agents/skills so everyone who clones the project gets these files.",
       "windowsNote": "Windows: agent links need Developer Mode. With git core.symlinks=false, links check out as plain files; delete them and apply agents again."
-    }
+    },
+    "batchDeletePartialFailure": "{{deleted}} removed; {{failed}} failed: {{details}}. Failed skills remain selected for retry.",
+    "retiredLinks": {
+      "title": "{{count}} old skill links",
+      "hint": "These agents now read .agents/skills, so the links the app left in their old folders are unused.",
+      "remove": "Remove links",
+      "removed": "Removed {{count}} old skill links",
+      "kept": "{{count}} links in old agent folders were kept: they don't point at your library",
+      "failed": "{{count}} old skill links could not be removed"
+    },
+    "removeUnsyncedTitle": "Remove copies with local changes?",
+    "removeUnsyncedConfirm": "These copies may contain changes that are not in the library. Removing them permanently deletes those copies.",
+    "removeUnsyncedConfirmWithOthers": "These copies may contain changes that are not in the library. Removing them permanently deletes those copies, along with {{count}} other copies.",
+    "revealInFileManager": "Open in {{app}}"
   },
   "presetActions": {
+    "switch": "Switch",
+    "firstSwitchTitle": "Switch to {{name}}?",
+    "firstSwitchMessage": "This changes the shared active preset. Hosts in Sync follow it on their next successful sync. Exact changes below apply to the selected host; unavailable hosts have not been inspected.",
     "button": "Apply Preset",
     "applyToProject": "Apply Preset to This Project",
     "applyToGlobal": "Apply Preset to Global Workspace",
@@ -1149,7 +1482,21 @@
     "statusPartial": "{{installed}} / {{total}}",
     "statusInactive": "Not added",
     "activate": "Activate",
-    "deactivate": "Deactivate"
+    "deactivate": "Deactivate",
+    "sharedScope": "Switch shared preset",
+    "projectScope": "Preset skills in this project",
+    "switchNamed": "Switch shared preset to {{name}}",
+    "addProjectNamed": "Add {{name}} skills to this project",
+    "removeProjectNamed": "Remove {{name}} skills from this project",
+    "changed": "The affected resources changed. Review the updated changes before switching.",
+    "additions": "Add to agents",
+    "removals": "Remove from agents (including direct additions)",
+    "preserved": "Preserve edited copies",
+    "host": "Changes on {{name}}",
+    "current": "Current shared preset: {{name}}",
+    "hosts": "Known SSH hosts (their exact changes are not inspected): {{names}}",
+    "noHosts": "This computer is the only registered host.",
+    "removePreset": "Remove {{name}} from this workspace"
   },
   "presetBar": {
     "shiftClickHint": "{{name}} · Shift+click to toggle",
@@ -1179,20 +1526,20 @@
     "addButton": "Add {{count}} skills",
     "addedToast": "Added {{count}} skills",
     "removedToast": "Removed {{name}}",
-    "selectMode": "Select",
+    "selectMode": "Select skills",
     "cancelSelect": "Cancel selection",
     "selectHint": "Click skills to select",
     "selectedCount": "{{count}} selected",
     "selectAll": "Select All",
     "deselectAll": "Deselect All",
-    "deleteSelected": "Remove {{count}}",
+    "deleteSelected": "Remove from {{agent}} ({{count}})",
     "batchRemoveConfirm": "Remove {{count}} selected skills from {{agent}}? This only unlinks them from the global workspace; central library files are kept.",
     "batchRemoved": "{{count}} skills removed",
     "batchRemoveFailed": "{{count}} skills failed to remove",
     "localSkills": {
       "searchPlaceholder": "Search agent skills...",
       "empty": "No local skills found",
-      "summary": "{{total}} / {{managed}} managed / {{synced}} in sync",
+      "summary": "{{total}} / {{managed}} managed / {{synced}} up to date",
       "upload": "Upload",
       "pull": "Pull",
       "removeManaged": "Remove from agent",
@@ -1200,7 +1547,7 @@
       "deleteLocalConfirmTitle": "Delete local skill?",
       "deleteLocalConfirmMessage": "Delete \"{{name}}\" from {{agent}}? This removes the local files and cannot be undone. A copy in your library, if there is one, is not affected.",
       "deletedLocalToast": "Deleted \"{{name}}\" from {{agent}}.",
-      "uploadedToast": "Uploaded \"{{name}}\" to Skills Center. It was not synced back to {{agent}}.",
+      "uploadedToast": "Uploaded \"{{name}}\" to Skills Center. {{agent}} keeps its own copy.",
       "pulledToast": "Updated \"{{name}}\" from Skills Center in {{agent}}.",
       "uploadConfirmTitle": "Update center skill?",
       "uploadConfirmMessage": "Upload \"{{name}}\" to the matching Skills Center entry? This replaces the center copy.",
@@ -1208,56 +1555,100 @@
       "pullConfirmMessage": "Pull the Skills Center version of \"{{name}}\" into {{agent}}? This overwrites the local agent copy.",
       "status": {
         "localOnly": "Local only",
-        "inSync": "In sync",
-        "localNewer": "Local changed",
-        "centerNewer": "Center changed",
-        "diverged": "Conflict"
+        "inSync": "Up to date",
+        "localNewer": "Edited here",
+        "centerNewer": "Update available",
+        "diverged": "Both changed"
       },
-      "deleteLocalSelected": "Delete {{count}} permanently",
+      "deleteLocalSelected": "Delete local files ({{count}})",
       "deleteLocalBatchConfirm": "Permanently delete {{count}} local skills from {{agent}}? This removes the local files and cannot be undone. Copies in your library, if any, are not affected.",
       "deletedLocalBatch": "{{count}} local skills deleted",
-      "deleteLocalBatchFailed": "{{count}} local skills failed to delete"
-    }
+      "deleteLocalBatchFailed": "{{count}} local skills failed to delete",
+      "deleteLocalBatchPartialFailure": "{{count}} failed to delete from {{agent}}: {{details}}. Failed skills remain selected for retry."
+    },
+    "batchRemovePartialFailure": "{{count}} failed to remove from {{agent}}: {{details}}. Failed skills remain selected for retry.",
+    "batchRefreshFailed": "Removal results were saved, but the workspace could not be refreshed. Refresh the list to see the latest state."
   },
   "remoteHosts": {
-    "title": "Remote Hosts",
-    "description": "Manage skills on another machine that has Skills Manager, over your existing SSH setup. Nothing is stored here but the address; keys and ssh config do the authentication.",
-    "empty": "No remote hosts yet.",
+    "title": "Hosts",
+    "description": "Manage skills on another host that has Agents Manager, over your existing SSH setup. Nothing is stored here but the address; keys and ssh config do the authentication.",
+    "empty": "No hosts yet.",
     "add": "Add host",
     "edit": "Edit",
     "remove": "Remove",
-    "removeConfirm": "Remove remote host \"{{name}}\"? Nothing on that machine is changed.",
-    "removed": "Remote host removed",
-    "saved": "Remote host saved",
+    "removeConfirm": "Remove host \"{{name}}\"? Its library and the skills on its agents stay.",
+    "alsoLeaveSync": "Also remove from Sync",
+    "syncStuck": "{{name}} isn't syncing: {{reason}}",
+    "syncState": "Sync: {{state}}",
+    "syncStates": {
+      "up_to_date": "Up to date",
+      "paused": "Paused",
+      "offline": "Offline",
+      "needs_review": "Needs review",
+      "update_required": "Update required",
+      "not_set_up": "Not in Sync",
+      "syncing": "Syncing"
+    },
+    "alsoLeaveSyncHint": "Deletes its access key on GitHub now and stops its sync timer. Unchecked, the host keeps syncing on its own.",
+    "deleteKeyByHand": "GitHub didn't delete the host's key. Delete \"{{key}}\" under the Sync repository's Settings > Deploy keys.",
+    "removed": "Host removed",
+    "saved": "Host saved",
     "form": {
       "name": "Name",
       "namePlaceholder": "Build box",
       "sshTarget": "SSH target",
       "sshTargetPlaceholder": "user@host or an ssh config alias",
       "cliPath": "CLI path (optional)",
-      "cliPathPlaceholder": "Leave empty to resolve it on the remote"
+      "cliPathPlaceholder": "Leave empty to find it on the host"
     },
     "probe": "Check",
+    "updateCli": "Update CLI",
     "probeOk": "Reachable · CLI {{version}}",
-    "probeIncompatible": "Skills Manager there is {{version}}; this app is {{appVersion}}. Both must run the same version to connect."
+    "probeIncompatible": "Agents Manager there is {{version}}; this app is {{appVersion}}. Both must run the same version to connect.",
+    "updatePending": "Update pending",
+    "updatePendingHint": "The CLI on this host is behind this app. It updates on the next start or connect.",
+    "updateTitle": "Update host CLI",
+    "updateDescription": "Check this host’s CLI version, then install the matching version if needed.",
+    "checkingDescription": "Checking the host’s CLI version…",
+    "upToDate": "CLI is up to date ({{version}}).",
+    "close": "Close",
+    "hostLabel": "Host",
+    "currentVersion": "Current version",
+    "requiredVersion": "Required version",
+    "source": "Fork source",
+    "customPath": "Current custom path",
+    "cliOnlyNotice": "This installs a dedicated CLI for this connection and selects it for this host. It upgrades the host’s skill library database, so Agents Manager on that host must already run this version or newer.",
+    "installMatchingReconnect": "Install matching version and reconnect",
+    "reconnect": "Reconnect",
+    "installedLabel": "Installed. Connection failed:",
+    "installedReconnectFailed": "The matching CLI is installed, but the host could not reconnect.",
+    "installedButNotReconnected": "The CLI is installed. Reconnect to this host when ready.",
+    "stage": {
+      "checking": "Checking host…",
+      "downloading": "Downloading CLI…",
+      "installing": "Installing CLI…",
+      "reconnecting": "Reconnecting…"
+    }
   },
   "hostSwitcher": {
-    "label": "Machine",
+    "label": "Host",
     "local": "Local",
     "localDetail": "This computer",
     "connecting": "Connecting to {{name}}…",
     "manage": "Manage hosts…",
     "connect": "Connect",
     "disconnect": "Disconnect",
-    "connectFailed": "Couldn’t connect to {{name}}"
+    "connectFailed": "Couldn’t connect to {{name}}",
+    "cancelConnect": "Cancel"
   },
   "remoteSession": {
     "operatingOn": "Operating on",
     "switchToLocal": "Switch to Local",
     "lost": "Connection to {{name}} was lost.",
+    "reconnecting": "Reconnecting to {{name}}…",
     "reconnect": "Reconnect",
     "backupLocalTitle": "Backup runs per machine.",
-    "backupLocalBody": "This page manages this computer’s backup. {{name}} backs up from its own Skills Manager to the same repository."
+    "backupLocalBody": "This page manages this computer’s backup. {{name}} backs up from its own Agents Manager to the same repository."
   },
   "remotePicker": {
     "titleFolder": "Choose a folder on {{name}}",
@@ -1271,5 +1662,183 @@
     "emptyFile": "No folders or matching files here.",
     "chooseFileHint": "Choose a file.",
     "select": "Select"
+  },
+  "review": {
+    "title": "Compare {{name}}",
+    "compare": "Compare changes",
+    "compareNamed": "Compare changes for {{name}}",
+    "refresh": "Refresh comparison",
+    "unavailable": "Comparison is unavailable. The host may need a matching CLI version, or the resource may have changed. Refresh to try again.",
+    "explanation": "Inspect both versions before choosing. Missing files are shown as additions or removals; binary and large files show a summary.",
+    "original": "Current: {{name}}",
+    "alternative": "Alternative: {{name}}",
+    "outcome": "Apply this choice to the shared library? Other hosts follow it on their next successful sync. The current state remains in Sync history for recovery.",
+    "editedOutcome": "Apply this choice to the selected agent copy? “Use Sync version” moves the edit to edited-backups before replacing it or removing it from this agent. “Keep my edit” leaves its files in place.",
+    "apply": "Apply reviewed choice",
+    "applied": "{{name}}: {{choice}} applied. Review Sync history for shared-library recovery.",
+    "editedApplied": "{{name}}: {{choice}} applied to this agent copy. Replaced edits remain in edited-backups.",
+    "fileVersions": "Versions"
+  },
+  "workspace": {
+    "agentPresence": "On agents",
+    "presenceHint": "Actual presence · select a cell to stage changes",
+    "resource": "Resource",
+    "sourceActions": "Source and actions",
+    "noResources": "No resources match this view.",
+    "matrixLegend": "Check: on agent · Plus: not on agent · Dashed outline and label: staged change",
+    "addToAgent": "Add to agent",
+    "removeFromAgent": "Remove from agent",
+    "addNamed": "Add {{name}} to {{agent}}",
+    "removeNamed": "Remove {{name}} from {{agent}}",
+    "undoTargetChange": "Undo staged change for {{name}} on {{agent}}",
+    "toAdd": "To add",
+    "toRemove": "To remove",
+    "stagedChanges": "Staged changes",
+    "stagedCount": "{{count}} target changes staged",
+    "discard": "Discard",
+    "reviewChanges": "Review changes",
+    "applyReviewed": "Apply reviewed changes",
+    "reviewDescription": "Only these resource and agent pairs will change. Review the destination and any local-edit warnings before applying.",
+    "acknowledge": "I have reviewed these consequences.",
+    "leaveTitle": "Leave staged changes?",
+    "leaveDescription": "You have {{count}} target changes that have not been applied. Keep editing or discard them before changing context.",
+    "keepEditing": "Keep editing",
+    "discardContinue": "Discard and continue",
+    "applied": "Applied {{count}} target changes.",
+    "matrixView": "Agent matrix",
+    "globalDestination": "Global workspace",
+    "projectDestination": "Project: {{name}}",
+    "hostDestination": "{{host}} · {{scope}}",
+    "inventoryChanged": "The target changed since review. Discard and restage the affected changes using the refreshed inventory.",
+    "editedProtection": "Edited here. Review the local copy before removing it.",
+    "directWarning": "Global additions are added directly on this host. A later shared preset switch can remove them.",
+    "localRemovalWarning": "Removing {{name}} from {{agent}} deletes local files at {{path}}. Any local edits in this copy will be lost.",
+    "disabledCopy": "Present · disabled",
+    "unsupported": "Unsupported for this target",
+    "manageResources": "Manage definitions and content",
+    "backToCollection": "Back to collection",
+    "newResource": "New",
+    "refresh": "Refresh resources",
+    "unknown": "Inventory unavailable",
+    "browsePreset": "Viewing preset",
+    "browseHint": "Browsing this preset does not change agents.",
+    "sharedActive": "Shared active preset: {{name}}",
+    "switchShared": "Switch shared preset…",
+    "addPresetProject": "Add preset skills to project…",
+    "choosePreset": "Preset",
+    "reviewPreset": "Review preset changes",
+    "projectPresetReview": "Review project preset changes",
+    "projectPresetScope": "Only this project changes. The shared active preset stays unchanged.",
+    "multipleDirectories": "Multiple deployment directories. Manage this resource to review each location.",
+    "nameConflict": "A connection with this name exists. Manage the definition to choose how to resolve it.",
+    "detachInstructions": "Only unchanged managed files are removed. Edited local files are preserved and detached.",
+    "removeMcp": "Remove the managed connection from this agent. Edited entries are preserved and detached; credentials stay outside the app.",
+    "reviewConflictsInEditor": "This target has conflicting edits. Open the resource and resolve them in its deployment preview.",
+    "mcpCredentials": "Adding an MCP definition does not authenticate or verify the connection.",
+    "interrupted": "The operation was interrupted. Open the resource recovery tools before retrying.",
+    "searchResources": "Search resources…",
+    "worktreeEditor": "Use Manage definitions and content to browse worktrees, nested instruction files or deployment subdirectories.",
+    "stagedCount_one": "1 target change staged",
+    "stagedCount_other": "{{count}} target changes staged",
+    "managedPresenceHint": "Managed library deployments · native files and imports are available in details."
+  },
+  "operations": {
+    "originalHostMissing": "The original host is missing or its connection identity changed. This result stays attached to its original destination.",
+    "reviewDescription": "Review the freshly prepared skills and names, then confirm the selected installations.",
+    "saveFailed": "Could not save operation results. They remain available in this session.",
+    "retrySaving": "Retry saving results",
+    "dismiss": "Dismiss result",
+    "restored": "Restored result · no work resumed",
+    "connectionLost": "Connection lost — checking result",
+    "reconnect": "Reconnect and check result",
+    "unknownHelp": "The result could not be verified. Work may still be running on this host. Reconnect to check without repeating changes.",
+    "hostUnavailable": "Connection unavailable",
+    "otherHosts": "Work on other hosts",
+    "projectProgress": "Project update progress",
+    "finished": "Project update finished",
+    "stopping": "Stopping safely",
+    "updating": "Updating from library",
+    "progress": "{{completed}} of {{total}} finished · {{updated}} updated",
+    "result": "{{updated}} updated · {{failed}} failed · {{review}} need review · {{canceled}} canceled",
+    "cancel": "Cancel update",
+    "retry": "Retry failed ({{count}})",
+    "refreshFailed": "Changes finished, but project refresh failed.",
+    "navResult": "{{updated}} updated · {{failed}} failed · {{review}} need review",
+    "navProgress": "Updating {{completed}}/{{total}}",
+    "phase": {
+      "queued": "Queued",
+      "preparing": "Preparing",
+      "waiting": "Waiting for another change",
+      "applying": "Applying update",
+      "stopping": "Stopping safely",
+      "checking_result": "Checking result",
+      "succeeded": "Updated",
+      "unchanged": "Up to date",
+      "failed": "Update failed",
+      "canceled": "Canceled",
+      "needs_review": "Needs review — your copy was kept",
+      "outcome_unknown": "Outcome unknown"
+    },
+    "otherResults": "{{unchanged}} already up to date · {{unknown}} outcome unknown",
+    "destinationBusy": "Update in progress",
+    "navUnknown": "{{unknown}} outcome unknown",
+    "navCanceled": "{{updated}} updated · {{canceled}} canceled",
+    "installProgress": "Installation progress",
+    "installNav": "{{count}} in progress",
+    "installDestination": "Destination: {{host}} library",
+    "installCancel": "Cancel installation",
+    "installRunning": "Installing to library",
+    "installFinished": "Installation finished",
+    "reviewInstall": "Review selection",
+    "prepareAgain": "Prepare and review again",
+    "libraryRefreshFailed": "Installation results are recorded. The library could not be refreshed.",
+    "hostLocal": "Local",
+    "installAttention": "{{count}} need attention",
+    "submitting": "Submitting…",
+    "installNothing": "No new skills to install",
+    "installNeedsReview": "Needs review",
+    "installPreviewReady": "Ready to select skills"
+  },
+  "shutdown": {
+    "title": "Quit with unfinished work?",
+    "description": "Work stays on its original host. Canceling keeps completed changes and waits for current writes to finish safely. An unreachable host may still be working. Unresolved results are saved before quitting.",
+    "keepOpen": "Keep app open",
+    "cancelQuit": "Cancel unfinished work and quit",
+    "autoQuit": "Quit automatically when all work finishes",
+    "pending": "Pending quit",
+    "draining": "Waiting for all work, including new work. {{count}} unfinished.",
+    "canceling": "Stopping unfinished work safely. Completed changes are kept.",
+    "saving": "Saving results before closing…",
+    "saveError": "Could not save results. The app is still open. Retry saving to quit.",
+    "retry": "Retry saving and quit",
+    "savingDescription": "Unresolved results will be available next launch. Keep the app open to continue working.",
+    "willQuit": "The app will quit when work finishes.",
+    "willRestart": "The app will restart when work finishes.",
+    "willUpdate": "The app will install the update and close when work finishes.",
+    "retryRestart": "Retry saving and restart",
+    "retryUpdate": "Retry saving and install update"
+  },
+  "platform": {
+    "fileManager": {
+      "finder": "Finder",
+      "explorer": "File Explorer",
+      "linux": "File Manager"
+    }
+  },
+  "errorBoundary": {
+    "title": "Something went wrong",
+    "description": "The window hit an unexpected error. Reload to continue. If it keeps happening, copy the details below into a GitHub issue.",
+    "copy": "Copy details",
+    "copied": "Copied",
+    "exportLogs": "Export logs",
+    "exportLogsDone": "Logs saved to {{path}}",
+    "exportLogsFailed": "Failed to export logs.",
+    "reload": "Reload"
+  },
+  "whatsNew": {
+    "title": "What's new",
+    "gotIt": "Got it",
+    "fullChangelog": "Full changelog",
+    "close": "Close"
   }
 }

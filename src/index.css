@@ -1,59 +1,67 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@config "../tailwind.config.js";
 
 @layer base {
+  /* Tailwind v4 preflight defaults borders to currentColor; keep v3's gray-200 default. */
+  *,
+  ::before,
+  ::after {
+    border-color: #e5e7eb;
+  }
+
   /* Light theme (default) */
   :root {
     --app-scale: 1;
-    --color-bg: #FAFAFA;
-    --color-bg-secondary: #F4F4F5;
-    --color-surface: #FFFFFF;
-    --color-surface-hover: #F4F4F5;
-    --color-surface-active: #E4E4E7;
-    --color-border: #D4D4D8;
-    --color-border-subtle: #E4E4E7;
-    --color-border-faint: #EEEEF0;
+    --color-bg: #fafafa;
+    --color-bg-secondary: #f4f4f5;
+    --color-surface: #ffffff;
+    --color-surface-hover: #f4f4f5;
+    --color-surface-active: #e4e4e7;
+    --color-border: #d4d4d8;
+    --color-border-subtle: #e4e4e7;
+    --color-border-faint: #eeeef0;
     --shadow-card: 0 1px 2px rgba(24, 24, 27, 0.04);
     --shadow-card-hover: 0 4px 12px rgba(24, 24, 27, 0.07);
-    --color-text-primary: #18181B;
-    --color-text-secondary: #27272A;
-    --color-text-tertiary: #52525B;
-    --color-text-muted: #71717A;
-    --color-text-faint: #8B8B94;
-    --color-accent: #059669;
-    --color-accent-light: #10B981;
+    --color-text-primary: #18181b;
+    --color-text-secondary: #27272a;
+    --color-text-tertiary: #52525b;
+    --color-text-muted: #62626c;
+    --color-text-faint: #6b6b74;
+    --color-accent: #047857;
+    --color-accent-light: #047857;
     --color-accent-dark: #047857;
-    --color-accent-bg: rgba(5,150,105,0.08);
-    --color-accent-border: rgba(5,150,105,0.25);
-    --color-danger: #DC2626;
-    --color-danger-bg: rgba(220,38,38,0.08);
+    --color-action-hover: #065f46;
+    --color-accent-bg: rgba(5, 150, 105, 0.08);
+    --color-accent-border: rgba(5, 150, 105, 0.25);
+    --color-danger: #dc2626;
+    --color-danger-bg: rgba(220, 38, 38, 0.08);
   }
 
   /* Dark theme */
   .dark {
-    --color-bg: #0C0C0F;
-    --color-bg-secondary: #0F0F13;
+    --color-bg: #0c0c0f;
+    --color-bg-secondary: #0f0f13;
     --color-surface: #131317;
-    --color-surface-hover: #17171E;
-    --color-surface-active: #1E1E28;
+    --color-surface-hover: #17171e;
+    --color-surface-active: #1e1e28;
     --color-border: #222229;
-    --color-border-subtle: #1C1C22;
-    --color-border-faint: #18181E;
+    --color-border-subtle: #1c1c22;
+    --color-border-faint: #18181e;
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
     --shadow-card-hover: 0 4px 14px rgba(0, 0, 0, 0.45);
-    --color-text-primary: #F4F4F5;
-    --color-text-secondary: #D4D4D8;
-    --color-text-tertiary: #A1A1AA;
-    --color-text-muted: #8E8E96;
-    --color-text-faint: #71717A;
-    --color-accent: #10B981;
-    --color-accent-light: #34D399;
-    --color-accent-dark: #059669;
-    --color-accent-bg: rgba(16,185,129,0.08);
-    --color-accent-border: rgba(16,185,129,0.25);
-    --color-danger: #EF4444;
-    --color-danger-bg: rgba(239,68,68,0.08);
+    --color-text-primary: #f4f4f5;
+    --color-text-secondary: #d4d4d8;
+    --color-text-tertiary: #a1a1aa;
+    --color-text-muted: #8e8e96;
+    --color-text-faint: #8e8e96;
+    --color-accent: #10b981;
+    --color-accent-light: #34d399;
+    --color-accent-dark: #047857;
+    --color-action-hover: #065f46;
+    --color-accent-bg: rgba(16, 185, 129, 0.08);
+    --color-accent-border: rgba(16, 185, 129, 0.25);
+    --color-danger: #ef4444;
+    --color-danger-bg: rgba(239, 68, 68, 0.08);
   }
 
   /* System preference fallback (when no .dark class and user chose "system") */
@@ -71,7 +79,7 @@
   }
 
   body {
-    @apply bg-background text-primary font-sans antialiased overflow-hidden;
+    @apply overflow-hidden bg-background font-sans text-primary antialiased;
     letter-spacing: -0.005em;
   }
 }
@@ -126,7 +134,7 @@
   }
 
   .app-toolbar-button {
-    @apply inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg text-[13px] font-medium transition-colors outline-none;
+    @apply inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg text-[13px] font-medium outline-none transition-colors;
   }
 
   .app-toolbar-button-secondary {
@@ -134,7 +142,7 @@
   }
 
   .app-toolbar-button-primary {
-    @apply border border-accent-border bg-accent-dark px-3 text-white hover:bg-accent;
+    @apply border border-accent-border bg-accent-dark px-3 text-white hover:bg-[var(--color-action-hover)];
   }
 
   .app-input {
@@ -146,7 +154,7 @@
   }
 
   .app-segmented-button {
-    @apply whitespace-nowrap rounded-md px-3 py-2 text-[13px] font-medium text-muted transition-colors outline-none hover:text-tertiary;
+    @apply whitespace-nowrap rounded-md px-3 py-2 text-[13px] font-medium text-muted outline-none transition-colors hover:text-tertiary;
   }
 
   .app-segmented-button-active {
@@ -154,14 +162,150 @@
   }
 
   .app-button-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-accent-border bg-accent-dark px-4 py-2.5 text-[13px] font-medium text-white transition-colors outline-none hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-accent-border bg-accent-dark px-4 py-2.5 text-[13px] font-medium text-white outline-none transition-colors hover:bg-[var(--color-action-hover)] disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .app-button-secondary {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-border-subtle bg-surface px-4 py-2.5 text-[13px] font-medium text-secondary transition-colors outline-none hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-border-subtle bg-surface px-4 py-2.5 text-[13px] font-medium text-secondary outline-none transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .app-badge {
     @apply inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-hover px-2.5 py-1 text-[12px] font-medium text-tertiary;
   }
+
+  /* Tiptap rich Markdown editor (MarkdownEditor.tsx). */
+  .markdown-editor {
+    @apply space-y-2 leading-6;
+  }
+  .markdown-editor h1 {
+    @apply text-[18px] font-semibold text-primary;
+  }
+  .markdown-editor h2 {
+    @apply text-[15px] font-semibold text-primary;
+  }
+  .markdown-editor h3 {
+    @apply text-[13px] font-semibold text-primary;
+  }
+  .markdown-editor ul {
+    @apply list-disc pl-5;
+  }
+  .markdown-editor ol {
+    @apply list-decimal pl-5;
+  }
+  .markdown-editor code {
+    @apply rounded bg-surface-hover px-1 font-mono text-[12px];
+  }
+  .markdown-editor pre {
+    @apply overflow-x-auto rounded-lg bg-surface-hover p-2 font-mono text-[12px];
+  }
+  .markdown-editor pre code {
+    @apply bg-transparent p-0;
+  }
+  .markdown-editor blockquote {
+    @apply border-l-2 border-border pl-3 text-muted;
+  }
+  .markdown-editor a {
+    @apply text-accent underline;
+  }
+}
+
+/* Keyboard focus stays visible even on controls that reset browser outlines. */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+
+.workspace-matrix-scroll {
+  overflow-x: auto;
+  isolation: isolate;
+  border-block: 1px solid var(--color-border-subtle);
+}
+.workspace-matrix {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+}
+.workspace-matrix th,
+.workspace-matrix td {
+  padding: 14px 12px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.workspace-matrix thead th {
+  background: var(--color-bg-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+.workspace-matrix th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 230px;
+  overflow-wrap: anywhere;
+  background: var(--color-bg);
+  width: 100%;
+}
+.workspace-matrix thead th:first-child {
+  background: var(--color-bg-secondary);
+}
+.workspace-matrix td,
+.workspace-matrix th:not(:first-child) {
+  text-align: center;
+  min-width: 90px;
+  max-width: 130px;
+}
+.workspace-matrix tr:last-child > * {
+  border-bottom: 0;
+}
+.workspace-matrix-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+}
+.workspace-matrix-cell:hover {
+  background: var(--color-surface-hover);
+}
+.workspace-matrix-cell-present {
+  background: var(--color-accent-bg);
+  color: var(--color-accent-light);
+  border-color: transparent;
+}
+.workspace-matrix-cell-staged {
+  border: 2px dashed var(--color-accent-light);
+}
+.workspace-matrix-cell:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.workspace-change-tray {
+  position: fixed;
+  z-index: 60;
+  bottom: 16px;
+  left: 240px;
+  right: 24px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-accent-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+  box-shadow: 0 6px 24px #0002;
+  color: var(--color-text-primary);
+  font-size: 13px;
+}
+body:has(.workspace-change-tray) .app-page {
+  padding-bottom: 120px;
 }

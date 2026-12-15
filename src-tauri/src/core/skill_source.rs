@@ -256,7 +256,7 @@ pub fn set_git_source_internal(
         // copy exactly the set of files `content_hash` covers, so the rewrite
         // could alter files while still reporting `content_changed: false`.
         let description = if content_changed {
-            let staged_path = staged_path_for(&skill.central_path);
+            let staged_path = staged_path_for(&skill.central_path)?;
             let install_result =
                 installer::install_skill_dir_to_destination(&skill_dir, &skill.name, &staged_path)
                     .inspect_err(|_| {

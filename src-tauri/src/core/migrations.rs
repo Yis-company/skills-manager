@@ -2,7 +2,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
 
 /// Current schema version. Bump this when adding a new migration.
-const LATEST_VERSION: u32 = 11;
+pub(crate) const LATEST_VERSION: u32 = 12;
 
 /// Run all pending migrations on the database.
 ///
@@ -58,6 +58,16 @@ fn migrate_step(conn: &Connection, from_version: u32) -> Result<()> {
         8 => migrate_v8_to_v9(conn),
         9 => migrate_v9_to_v10(conn),
         10 => migrate_v10_to_v11(conn),
+        11 => conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS resource_state (
+                kind TEXT NOT NULL,
+                id TEXT NOT NULL,
+                value TEXT NOT NULL,
+                PRIMARY KEY (kind, id)
+            );",
+            )
+            .map_err(Into::into),
         _ => bail!("unknown migration version: {from_version}"),
     }
 }
@@ -451,8 +461,21 @@ mod tests {
         conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
 
         run_migrations(&conn).unwrap();
-        // Running again should be a no-op
+        conn.execute_batch(
+            "INSERT INTO remote_hosts (id, name, ssh_target, created_at) VALUES ('h', 'Host', 'dev', 1);
+             INSERT INTO projects (id, name, path, deploy_mode) VALUES ('p', 'Project', '/tmp/p', 'copy');",
+        )
+        .unwrap();
         run_migrations(&conn).unwrap();
+        let preserved: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM remote_hosts WHERE id='h' AND ssh_target='dev')
+                    AND EXISTS(SELECT 1 FROM projects WHERE id='p' AND deploy_mode='copy')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(preserved);
 
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -682,8 +705,7 @@ mod tests {
              INSERT INTO projects (id, name, path) VALUES ('p1', 'P', '/tmp/p');",
         )
         .unwrap();
-        conn.pragma_update(None, "user_version", LATEST_VERSION - 1)
-            .unwrap();
+        conn.pragma_update(None, "user_version", 10).unwrap();
 
         run_migrations(&conn).unwrap();
 

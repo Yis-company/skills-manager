@@ -1,51 +1,89 @@
-/* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from "react";
-import { listen } from "@tauri-apps/api/event";
-import type { AppUpdateInfo, HostSessionInfo, ManagedSkill, Project, Preset, RemoteHost, ToolInfo } from "../lib/tauri";
-import * as api from "../lib/tauri";
-import { getActiveHostId, setActiveHostId, trackHost } from "../lib/hostCall";
-import { listenOnActiveHost } from "../lib/hostEvents";
-import { getErrorMessage } from "../lib/error";
-import i18n from "../i18n";
-import { applyTextSize } from "../lib/textScale";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { settingsLink } from "../views/settings/categories";
+import { listen } from "@tauri-apps/api/event";
+/* eslint-disable react-refresh/only-export-components */
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
+
+import { RemoteCliUpdateDialog } from "../components/RemoteCliUpdateDialog";
+import i18n from "../i18n";
+import {
+  managedSkillsQueryOptions,
+  presetsQueryOptions,
+  projectsQueryOptions,
+  refreshQuery,
+  remoteHostsQueryOptions,
+  toolsQueryOptions,
+} from "../lib/appQueries";
+import { getErrorMessage } from "../lib/error";
+import { getActiveHostId, invokeHost, setActiveHostId } from "../lib/hostCall";
+import { listenOnActiveHost } from "../lib/hostEvents";
+import type {
+  AppUpdateInfo,
+  HostSessionInfo,
+  ManagedSkill,
+  Preset,
+  Project,
+  RemoteHost,
+  ToolInfo,
+} from "../lib/tauri";
+import * as api from "../lib/tauri";
+import { applyTextSize } from "../lib/textScale";
+import { settingsLink } from "../views/settings/categories";
+import { OperationsProvider } from "./OperationsContext";
+import { useWorkspaceChanges } from "./WorkspaceChangesContext";
 
 /** The live link to the active remote host. */
 export interface HostSession {
   info: HostSessionInfo;
-  /** Set when the link dropped; the next call or Reconnect connects again. */
-  lostMessage: string | null;
+  /** Set when the link dropped; Reconnect connects again. */
+  lostMessage: null | string;
+  /** The link dropped and the app is reconnecting on its own. */
+  reconnecting: boolean;
 }
+
+/** Quiet retries after a dropped link, about 30 s in all, before it shows as lost. */
+const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
 
 interface AppState {
   presets: Preset[];
   /** Backend-tracked "last applied to default targets". Drives the "Applied to..." status, not the sidebar selection. */
-  activePreset: Preset | null;
+  activePreset: null | Preset;
   /** Frontend-only "currently being viewed/edited" preset. Persisted to localStorage. UI selection. */
-  viewedPreset: Preset | null;
+  viewedPreset: null | Preset;
   tools: ToolInfo[];
   managedSkills: ManagedSkill[];
   projects: Project[];
   remoteHosts: RemoteHost[];
   /** The remote host the app operates on; null is this computer. Never
    *  remembered across launches: the app always starts on this computer. */
-  activeHost: RemoteHost | null;
+  activeHost: null | RemoteHost;
+  activeHostId: null | string;
   hostSession: HostSession | null;
   /** The host a switch is connecting to, while it connects. */
-  connectingHostId: string | null;
+  connectingHostId: null | string;
+  updatingRemoteCliHostId: null | string;
+  openRemoteCliUpdate: (hostId: string) => void;
+  getHostSwitchToken: () => number;
   /** Operate on `hostId`, or on this computer for null. Resolves false when
-   *  the host could not be reached; the app is then on this computer, or
-   *  still on the host with its link marked lost when reconnecting. */
-  switchHost: (hostId: string | null) => Promise<boolean>;
+   *  the switch did not happen; the app then stays where it was, with the
+   *  link marked lost when it was reconnecting. */
+  switchHost: (hostId: null | string, allowDuringRemoteUpdate?: boolean) => Promise<boolean>;
   /** Start the active host's session again, e.g. so it picks up a new
    *  library path. Resolves like `switchHost`. */
   reconnectHost: () => Promise<boolean>;
   loading: boolean;
-  appError: string | null;
+  appError: null | string;
   helpOpen: boolean;
-  detailSkillId: string | null;
+  detailSkillId: null | string;
   /** Result of the last app-version check. Notification only: installing an
    *  update is always started by the user from Settings. */
   appUpdate: AppUpdateInfo | null;
@@ -58,7 +96,6 @@ interface AppState {
   refreshRemoteHosts: () => Promise<void>;
   setViewedPresetId: (id: string) => void;
   applyPresetToDefault: (id: string) => Promise<void>;
-  clearAppError: () => void;
   openHelp: () => void;
   closeHelp: () => void;
   openSkillDetailById: (skillId: string) => void;
@@ -66,13 +103,28 @@ interface AppState {
 }
 
 const VIEWED_PRESET_LS_KEY = "skills-manager.viewedPresetId";
+
 const LEGACY_VIEWED_PRESET_LS_KEY = "skills-manager.viewedScenarioId";
 
+const EMPTY_PRESETS: Preset[] = [];
+
+const EMPTY_TOOLS: ToolInfo[] = [];
+
+const EMPTY_SKILLS: ManagedSkill[] = [];
+
+const EMPTY_PROJECTS: Project[] = [];
+
+const EMPTY_REMOTE_HOSTS: RemoteHost[] = [];
+
 /** Preset ids belong to one machine's library, so each host keeps its own. */
-function readViewedPresetId(hostId: string | null): string | null {
+function readViewedPresetId(hostId: null | string): null | string {
   try {
     if (hostId) return localStorage.getItem(`${VIEWED_PRESET_LS_KEY}:${hostId}`);
-    return localStorage.getItem(VIEWED_PRESET_LS_KEY) || localStorage.getItem(LEGACY_VIEWED_PRESET_LS_KEY);
+
+    return (
+      localStorage.getItem(VIEWED_PRESET_LS_KEY) ||
+      localStorage.getItem(LEGACY_VIEWED_PRESET_LS_KEY)
+    );
   } catch {
     return null;
   }
@@ -80,6 +132,7 @@ function readViewedPresetId(hostId: string | null): string | null {
 
 function storeViewedPresetId(id: string) {
   const hostId = getActiveHostId();
+
   try {
     localStorage.setItem(hostId ? `${VIEWED_PRESET_LS_KEY}:${hostId}` : VIEWED_PRESET_LS_KEY, id);
   } catch {
@@ -87,203 +140,309 @@ function storeViewedPresetId(id: string) {
   }
 }
 
+export function useOptionalApp() {
+  return useContext(AppContext);
+}
+
 const AppContext = createContext<AppState | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
+  const { confirmLeave: confirmWorkspaceLeave } = useWorkspaceChanges();
   const SKILL_UPDATE_TOAST_ID = "skill-update-available";
   const APP_UPDATE_TOAST_ID = "app-update-available";
   const navigate = useNavigate();
-  const [presets, setPresets] = useState<Preset[]>([]);
-  const [activePreset, setActivePreset] = useState<Preset | null>(null);
-  const [viewedPresetId, setViewedPresetIdState] = useState<string | null>(() => readViewedPresetId(null));
-  const [tools, setTools] = useState<ToolInfo[]>([]);
-  const [managedSkills, setManagedSkills] = useState<ManagedSkill[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [remoteHosts, setRemoteHosts] = useState<RemoteHost[]>([]);
-  const [activeHostId, setActiveHostIdState] = useState<string | null>(null);
+
+  const [viewedPresetId, setViewedPresetIdState] = useState<null | string>(() =>
+    readViewedPresetId(null),
+  );
+
+  const [activeHostId, setActiveHostIdState] = useState<null | string>(null);
   const [hostSession, setHostSession] = useState<HostSession | null>(null);
-  const [connectingHostId, setConnectingHostId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [appError, setAppError] = useState<string | null>(null);
+  const [connectingHostId, setConnectingHostId] = useState<null | string>(null);
+  const connectingHostIdRef = useRef(connectingHostId);
+
+  const [remoteCliUpdateHostId, setRemoteCliUpdateHostId] = useState<null | string>(null);
+  const [updatingRemoteCliHostId, setUpdatingRemoteCliHostId] = useState<null | string>(null);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [detailSkillId, setDetailSkillId] = useState<string | null>(null);
+  const [detailSkillId, setDetailSkillId] = useState<null | string>(null);
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
-  const autoCheckInFlightRef = useRef(false);
+  const skillUpdateCheckedRef = useRef(false);
   const appUpdateCheckedRef = useRef(false);
-  const lastUpdateNotificationRef = useRef<string | null>(null);
-  const lastActivePresetIdRef = useRef<string | null>(null);
+  const lastUpdateNotificationRef = useRef<null | string>(null);
+  const lastActivePresetIdRef = useRef<null | string>(null);
   const switchSeqRef = useRef(0);
+  const getHostSwitchToken = useCallback(() => switchSeqRef.current, []);
+  const queryClient = useQueryClient();
+  const presetsQuery = useQuery(presetsQueryOptions(activeHostId));
+  const toolsQuery = useQuery(toolsQueryOptions(activeHostId));
+  const managedSkillsQuery = useQuery(managedSkillsQueryOptions(activeHostId));
+  const projectsQuery = useQuery(projectsQueryOptions(activeHostId));
+  const remoteHostsQuery = useQuery(remoteHostsQueryOptions());
+  const presets = presetsQuery.data?.presets ?? EMPTY_PRESETS;
+  const activePreset = presetsQuery.data?.activePreset ?? null;
+  const tools = toolsQuery.data ?? EMPTY_TOOLS;
+  const managedSkills = managedSkillsQuery.data ?? EMPTY_SKILLS;
+  const projects = projectsQuery.data ?? EMPTY_PROJECTS;
+  const remoteHosts = remoteHostsQuery.data ?? EMPTY_REMOTE_HOSTS;
 
-  const setTranslatedError = useCallback((key: string) => {
-    setAppError(i18n.t("common.loadFailed", { item: i18n.t(key) }));
-  }, []);
+  const loading = [
+    presetsQuery,
+    toolsQuery,
+    managedSkillsQuery,
+    projectsQuery,
+    remoteHostsQuery,
+  ].some((query) => query.isPending);
 
-  const refreshPresets = useCallback(async () => {
-    const onSameHost = trackHost();
-    try {
-      const [s, active] = await Promise.all([
-        api.getPresets(),
-        api.getActivePreset(),
-      ]);
-      if (!onSameHost()) return;
-      setPresets(s);
-      setActivePreset(active);
-      const previousActiveId = lastActivePresetIdRef.current;
-      const nextActiveId = active?.id ?? null;
-      if (previousActiveId !== nextActiveId) {
-        lastActivePresetIdRef.current = nextActiveId;
-        // Carry the sidebar along only when the user was viewing the old
-        // active preset — that way an external switch (e.g. CLI) follows,
-        // but a user who's browsing some other preset isn't yanked away.
-        // Skip the initial load (previousActiveId === null) entirely so a
-        // persisted viewedPreset from localStorage isn't clobbered.
-        if (nextActiveId && previousActiveId !== null) {
-          setViewedPresetIdState((current) => {
-            if (current !== previousActiveId) return current;
-            storeViewedPresetId(nextActiveId);
-            return nextActiveId;
-          });
-        }
+  const appError =
+    (presetsQuery.error && i18n.t("common.loadFailed", { item: i18n.t("common.presets") })) ||
+    (toolsQuery.error && i18n.t("common.loadFailed", { item: i18n.t("common.agents") })) ||
+    (managedSkillsQuery.error && i18n.t("common.loadFailed", { item: i18n.t("common.skills") })) ||
+    (projectsQuery.error && i18n.t("common.loadFailed", { item: i18n.t("sidebar.projects") })) ||
+    (remoteHostsQuery.error &&
+      i18n.t("common.loadFailed", { item: i18n.t("hostSwitcher.label") })) ||
+    null;
+
+  const refreshPresetsForHost = useCallback(
+    async (hostId: null | string) => {
+      try {
+        await refreshQuery(queryClient, presetsQueryOptions(hostId));
+      } catch (error) {
+        console.error("Failed to load presets:", error);
       }
-      setAppError(null);
-    } catch (e) {
-      if (!onSameHost()) return;
-      console.error("Failed to load presets:", e);
-      setTranslatedError("common.presets");
-    }
-  }, [setTranslatedError]);
+    },
+    [queryClient],
+  );
 
-  const refreshTools = useCallback(async () => {
-    const onSameHost = trackHost();
-    try {
-      const t = await api.getToolStatus();
-      if (!onSameHost()) return;
-      setTools(t);
-      setAppError(null);
-    } catch (e) {
-      if (!onSameHost()) return;
-      console.error("Failed to load tools:", e);
-      setTranslatedError("common.agents");
-    }
-  }, [setTranslatedError]);
+  const refreshPresets = useCallback(
+    () => refreshPresetsForHost(getActiveHostId()),
+    [refreshPresetsForHost],
+  );
 
-  const refreshProjects = useCallback(async () => {
-    const onSameHost = trackHost();
-    try {
-      const p = await api.getProjects();
-      if (!onSameHost()) return;
-      setProjects(p);
-    } catch (e) {
-      if (!onSameHost()) return;
-      console.error("Failed to load projects:", e);
-    }
-  }, []);
+  const refreshToolsForHost = useCallback(
+    async (hostId: null | string) => {
+      try {
+        await refreshQuery(queryClient, toolsQueryOptions(hostId));
+      } catch (error) {
+        console.error("Failed to load tools:", error);
+      }
+    },
+    [queryClient],
+  );
+
+  const refreshTools = useCallback(
+    () => refreshToolsForHost(getActiveHostId()),
+    [refreshToolsForHost],
+  );
+
+  const refreshProjectsForHost = useCallback(
+    async (hostId: null | string) => {
+      try {
+        await refreshQuery(queryClient, projectsQueryOptions(hostId));
+      } catch (error) {
+        console.error("Failed to load projects:", error);
+      }
+    },
+    [queryClient],
+  );
+
+  const refreshProjects = useCallback(
+    () => refreshProjectsForHost(getActiveHostId()),
+    [refreshProjectsForHost],
+  );
 
   const refreshRemoteHosts = useCallback(async () => {
     try {
-      setRemoteHosts(await api.remoteHostsList());
-    } catch (e) {
-      console.error("Failed to load remote hosts:", e);
+      await refreshQuery(queryClient, remoteHostsQueryOptions());
+    } catch (error) {
+      console.error("Failed to load remote hosts:", error);
     }
-  }, []);
+  }, [queryClient]);
 
-  const refreshManagedSkills = useCallback(async () => {
-    const onSameHost = trackHost();
-    try {
-      const skills = await api.getManagedSkills();
-      if (!onSameHost()) return;
-      setManagedSkills(skills);
-      setAppError(null);
-    } catch (e) {
-      if (!onSameHost()) return;
-      console.error("Failed to load managed skills:", e);
-      setTranslatedError("common.skills");
-    }
-    // Managed skill changes affect project sync health badges
-    refreshProjects();
-  }, [setTranslatedError, refreshProjects]);
+  const refreshManagedSkillsForHost = useCallback(
+    async (hostId: null | string) => {
+      await Promise.all([
+        (async () => {
+          try {
+            await refreshQuery(queryClient, managedSkillsQueryOptions(hostId));
+          } catch (error) {
+            console.error("Failed to load managed skills:", error);
+          }
+        })(),
+        // Managed skill changes affect project sync health badges.
+        refreshProjectsForHost(hostId),
+      ]);
+    },
+    [queryClient, refreshProjectsForHost],
+  );
 
-  const refreshAppData = useCallback(async () => {
-    setLoading(true);
-    await Promise.all([refreshPresets(), refreshTools(), refreshManagedSkills(), refreshProjects(), refreshRemoteHosts()]);
-    setLoading(false);
-  }, [refreshManagedSkills, refreshProjects, refreshPresets, refreshTools, refreshRemoteHosts]);
+  const refreshManagedSkills = useCallback(
+    () => refreshManagedSkillsForHost(getActiveHostId()),
+    [refreshManagedSkillsForHost],
+  );
+
+  const refreshAppDataForHost = useCallback(
+    async (hostId: null | string) => {
+      await Promise.all([
+        refreshPresetsForHost(hostId),
+        refreshToolsForHost(hostId),
+        // refreshAppData owns each resource once; this call must not nest a
+        // second project refresh through refreshManagedSkills.
+        (async () => {
+          try {
+            await refreshQuery(queryClient, managedSkillsQueryOptions(hostId));
+          } catch (error) {
+            console.error("Failed to load managed skills:", error);
+          }
+        })(),
+        refreshProjectsForHost(hostId),
+        refreshRemoteHosts(),
+      ]);
+    },
+    [
+      queryClient,
+      refreshPresetsForHost,
+      refreshProjectsForHost,
+      refreshRemoteHosts,
+      refreshToolsForHost,
+    ],
+  );
+
+  const refreshAppData = useCallback(
+    () => refreshAppDataForHost(getActiveHostId()),
+    [refreshAppDataForHost],
+  );
 
   const setViewedPresetId = useCallback((id: string) => {
     setViewedPresetIdState(id);
     storeViewedPresetId(id);
   }, []);
 
-  /** Point every host-scoped call at `hostId` and drop the other machine's data. */
-  const enterHost = useCallback((hostId: string | null) => {
+  /** Point every host-scoped call at `hostId`; query keys keep each host's data separate. */
+  const enterHost = useCallback((hostId: null | string) => {
     setActiveHostId(hostId);
     setActiveHostIdState(hostId);
     setViewedPresetIdState(readViewedPresetId(hostId));
     lastActivePresetIdRef.current = null;
-    setPresets([]);
-    setActivePreset(null);
-    setTools([]);
-    setManagedSkills([]);
-    setProjects([]);
     setDetailSkillId(null);
-    setAppError(null);
   }, []);
 
   const switchHost = useCallback(
-    async (hostId: string | null): Promise<boolean> => {
+    async function switchHost(
+      hostId: null | string,
+      allowDuringRemoteUpdate = false,
+    ): Promise<boolean> {
+      if (updatingRemoteCliHostId !== null && !allowDuringRemoteUpdate) return false;
+
+      if (hostId !== getActiveHostId() && !(await confirmWorkspaceLeave())) return false;
       // Only the latest switch decides where the app ends up.
       const seq = ++switchSeqRef.current;
       const isLatest = () => switchSeqRef.current === seq;
       const previous = getActiveHostId();
+
       if (hostId === null) {
         setConnectingHostId(null);
         // Also abandons a connect in flight. This computer's data does not
         // wait for the host's session to close.
         api.remoteHostDisconnect().catch((e) => console.error("Failed to disconnect:", e));
+
         if (previous === null) return true;
         enterHost(null);
         setHostSession(null);
-        await refreshAppData();
-        return true;
+        await refreshAppDataForHost(null);
+
+        return isLatest();
       }
+
       setConnectingHostId(hostId);
+
       try {
         const info = await api.remoteHostConnect(hostId);
+
         if (!isLatest()) return false;
+
         if (previous !== hostId) enterHost(hostId);
-        setHostSession({ info, lostMessage: null });
-        await refreshAppData();
-        return true;
+        setHostSession({ info, lostMessage: null, reconnecting: false });
+        await refreshAppDataForHost(hostId);
+
+        return isLatest();
       } catch (e) {
         if (!isLatest()) return false;
         const message = getErrorMessage(e, i18n.t("common.error"));
         const name = remoteHosts.find((h) => h.id === hostId)?.name ?? hostId;
-        if (previous === hostId) {
-          // Reconnecting: stay on the host with its link marked lost.
-          setHostSession((s) => s && { ...s, lostMessage: message });
-        } else if (previous !== null) {
-          // Connecting closed the previous host's session.
-          enterHost(null);
-          setHostSession(null);
-          await refreshAppData();
-        }
+        // Stay where the app was: the previous session is still open. A link
+        // that was reconnecting on its own is now shown as lost.
+        setHostSession(
+          (s) =>
+            s && {
+              ...s,
+              lostMessage: previous === hostId ? message : s.lostMessage,
+              reconnecting: false,
+            },
+        );
+
+        // An older CLI was already replaced while connecting; a version
+        // mismatch left here needs an update the dialog cannot make.
         toast.error(i18n.t("hostSwitcher.connectFailed", { name }), {
           description: message,
           duration: 10000,
           action: { label: i18n.t("common.retry"), onClick: () => void switchHost(hostId) },
         });
+
         return false;
       } finally {
         if (isLatest()) setConnectingHostId(null);
       }
     },
-    [enterHost, refreshAppData, remoteHosts]
+    [enterHost, refreshAppDataForHost, remoteHosts, updatingRemoteCliHostId, confirmWorkspaceLeave],
+  );
+
+  useEffect(() => {
+    connectingHostIdRef.current = connectingHostId;
+  }, [connectingHostId]);
+
+  // The active host's link dropped, or a call heard nothing for 30 s:
+  // reconnect quietly, then say it is lost. Any switch stops the retries.
+  const reconnectQuietly = useCallback(
+    async (hostId: string, dropped: string) => {
+      // A switch in flight decides where the app ends up.
+      const switching = connectingHostIdRef.current !== null;
+      setHostSession((s) => s && { ...s, lostMessage: dropped, reconnecting: !switching });
+
+      if (switching) return;
+      const seq = ++switchSeqRef.current;
+      let message = dropped;
+
+      for (const delay of RECONNECT_DELAYS_MS) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+
+        if (switchSeqRef.current !== seq) return;
+
+        try {
+          const info = await api.remoteHostConnect(hostId, false);
+
+          if (switchSeqRef.current !== seq) return;
+          setHostSession({ info, lostMessage: null, reconnecting: false });
+          await refreshAppDataForHost(hostId);
+
+          return;
+        } catch (e) {
+          message = getErrorMessage(e, message);
+        }
+      }
+
+      if (switchSeqRef.current === seq) {
+        setHostSession((s) => s && { ...s, lostMessage: message, reconnecting: false });
+      }
+    },
+    [refreshAppDataForHost],
   );
 
   const reconnectHost = useCallback(async () => {
     const hostId = getActiveHostId();
+
     if (hostId === null) return false;
-    await api.remoteHostDisconnect().catch((e) => console.error("Failed to disconnect:", e));
+    await api.remoteHostDisconnect(hostId).catch((e) => console.error("Failed to disconnect:", e));
+
     return switchHost(hostId);
   }, [switchHost]);
 
@@ -298,7 +457,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       await api.applyPresetToDefault(id);
       await Promise.all([refreshPresets(), refreshManagedSkills()]);
     },
-    [refreshManagedSkills, refreshPresets]
+    [refreshManagedSkills, refreshPresets],
   );
 
   // Resolve viewedPreset: persisted id > activePreset > first preset.
@@ -306,19 +465,41 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const viewedPreset = (() => {
     if (viewedPresetId) {
       const found = presets.find((s) => s.id === viewedPresetId);
+
       if (found) return found;
     }
+
     return activePreset ?? presets[0] ?? null;
   })();
 
   useEffect(() => {
-    if (!viewedPreset) return;
-    if (viewedPreset.id !== viewedPresetId) {
-      // Persist the resolved fallback so subsequent reads are stable.
-      setViewedPresetIdState(viewedPreset.id);
-      storeViewedPresetId(viewedPreset.id);
+    const previousActiveId = lastActivePresetIdRef.current;
+    const nextActiveId = activePreset?.id ?? null;
+
+    if (previousActiveId === nextActiveId) return;
+    lastActivePresetIdRef.current = nextActiveId;
+
+    // Follow an external active-preset change only when the viewer was on the
+    // former active preset. The initial query result preserves stored choice.
+    if (nextActiveId && previousActiveId !== null) {
+      setViewedPresetIdState((current) => {
+        if (current !== previousActiveId) return current;
+        storeViewedPresetId(nextActiveId);
+
+        return nextActiveId;
+      });
     }
-  }, [viewedPreset, viewedPresetId]);
+  }, [activeHostId, activePreset?.id]);
+
+  // Persist the resolved fallback so subsequent reads are stable. Adjusting
+  // state during render (React's documented pattern) avoids a cascading render.
+  if (viewedPreset && viewedPreset.id !== viewedPresetId) {
+    setViewedPresetIdState(viewedPreset.id);
+  }
+
+  useEffect(() => {
+    if (viewedPresetId) storeViewedPresetId(viewedPresetId);
+  }, [viewedPresetId]);
 
   useEffect(() => {
     async function init() {
@@ -327,16 +508,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // identical to the other frontend startup marks avoids ambiguity in
       // the log file (see codex review note on #153).
       api.logStartupEvent("refresh_app_data_start", performance.now()).catch(() => {});
-      await refreshAppData();
+      await Promise.allSettled([
+        queryClient.fetchQuery(presetsQueryOptions(null)),
+        queryClient.fetchQuery(toolsQueryOptions(null)),
+        queryClient.fetchQuery(managedSkillsQueryOptions(null)),
+        queryClient.fetchQuery(projectsQueryOptions(null)),
+        queryClient.fetchQuery(remoteHostsQueryOptions()),
+      ]);
       api.logStartupEvent("refresh_app_data_done", performance.now()).catch(() => {});
       // Apply saved text size on startup
       const savedSize = await api.getSettings("text_size").catch(() => null);
+
       if (savedSize) {
         applyTextSize(savedSize);
       }
     }
+
     init();
-  }, [refreshAppData]);
+  }, [queryClient]);
 
   useEffect(() => {
     const unlistenPromise = listen("tray-open-updates", () => {
@@ -356,14 +545,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [navigate, switchHost]);
 
   useEffect(() => {
-    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let refreshTimer: null | ReturnType<typeof setTimeout> = null;
 
     const unlistenPromise = listenOnActiveHost("app-files-changed", () => {
+      const hostId = getActiveHostId();
+
       if (refreshTimer) {
         clearTimeout(refreshTimer);
       }
+
       refreshTimer = setTimeout(() => {
-        refreshAppData().catch((error) => {
+        refreshAppDataForHost(hostId).catch((error) => {
           console.error("Failed to refresh after filesystem change:", error);
         });
       }, 500);
@@ -373,23 +565,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (refreshTimer) {
         clearTimeout(refreshTimer);
       }
+
       unlistenPromise
         .then((unlisten) => unlisten())
         .catch((error) => {
           console.error("Failed to unlisten app-files-changed:", error);
         });
     };
-  }, [refreshAppData]);
+  }, [refreshAppDataForHost]);
 
-  // The active host's link dropped (say so and offer Reconnect), or a call
-  // connected it again.
+  // Connects are answered where they are made; only a drop is news here.
   useEffect(() => {
     type SessionState = { host_id: string; state: string; message?: string };
+
     const unlistenPromise = listen<SessionState>("remote-session-state", ({ payload }) => {
-      if (payload.host_id !== getActiveHostId()) return;
-      const lostMessage = payload.state === "disconnected" ? payload.message ?? "" : null;
-      setHostSession((s) => s && { ...s, lostMessage });
+      if (payload.host_id !== getActiveHostId() || payload.state !== "disconnected") return;
+      void reconnectQuietly(payload.host_id, payload.message ?? "");
     });
+
     return () => {
       unlistenPromise
         .then((unlisten) => unlisten())
@@ -397,28 +590,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
           console.error("Failed to unlisten remote-session-state:", error);
         });
     };
-  }, []);
+  }, [reconnectQuietly]);
 
-  const notifyUpdatableSkills = useCallback((skills: ManagedSkill[]) => {
-    const updatable = skills
-      .filter((s) => s.update_status === "update_available")
-      .sort((a, b) => a.id.localeCompare(b.id));
+  // A host's CLI was installed without the UI asking: on connect, or by the
+  // roll-out at start. Its path and "Update pending" changed.
+  useEffect(() => {
+    const unlistenPromise = listen("remote-hosts-changed", () => void refreshRemoteHosts());
 
-    if (updatable.length === 0) {
-      lastUpdateNotificationRef.current = null;
-      toast.dismiss(SKILL_UPDATE_TOAST_ID);
-      return;
-    }
+    return () => {
+      unlistenPromise
+        .then((unlisten) => unlisten())
+        .catch((error) => {
+          console.error("Failed to unlisten remote-hosts-changed:", error);
+        });
+    };
+  }, [refreshRemoteHosts]);
 
-    const notificationSignature = updatable.map((skill) => skill.id).join("|");
-    if (lastUpdateNotificationRef.current === notificationSignature) {
-      return;
-    }
+  const notifyUpdatableSkills = useCallback(
+    (skills: ManagedSkill[]) => {
+      const updatable = skills
+        .filter((s) => s.update_status === "update_available")
+        .sort((a, b) => a.id.localeCompare(b.id));
 
-    lastUpdateNotificationRef.current = notificationSignature;
-    toast.info(
-      i18n.t("mySkills.updateNotification", { count: updatable.length }),
-      {
+      if (updatable.length === 0) {
+        lastUpdateNotificationRef.current = null;
+        toast.dismiss(SKILL_UPDATE_TOAST_ID);
+
+        return;
+      }
+
+      const notificationSignature = updatable.map((skill) => skill.id).join("|");
+
+      if (lastUpdateNotificationRef.current === notificationSignature) {
+        return;
+      }
+
+      lastUpdateNotificationRef.current = notificationSignature;
+      toast.info(i18n.t("mySkills.updateNotification", { count: updatable.length }), {
         id: SKILL_UPDATE_TOAST_ID,
         duration: 8000,
         action: {
@@ -428,13 +636,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
             navigate({ to: "/my-skills" });
           },
         },
-      }
-    );
-  }, [navigate]);
+      });
+    },
+    [navigate],
+  );
 
   const refreshAppUpdate = useCallback(async () => {
     const info = await api.checkAppUpdate();
     setAppUpdate(info);
+
     return info;
   }, []);
 
@@ -447,10 +657,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // and users who cannot reach GitHub would otherwise get an error every time
   // they open the app.
   //
-  // The ref makes it once per process, not once per `loading` edge:
-  // `refreshAppData` flips `loading` on every call, and a file-change event or
-  // a manual reload would otherwise re-hit the GitHub API and re-raise the
-  // toast. An in-flight guard would not be enough — it only blocks overlap.
+  // The ref makes it once per process, not once per initial-loading edge, so
+  // file events and host changes do not re-hit the GitHub API.
   //
   // Set inside the timer, not before it: `loading` flipping back to true within
   // the delay (the file watcher emits a change event as it builds its initial
@@ -458,70 +666,94 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // it done up front would skip the check for the rest of the session.
   useEffect(() => {
     if (loading || appUpdateCheckedRef.current) return;
+
     const timer = setTimeout(() => {
       appUpdateCheckedRef.current = true;
       refreshAppUpdate()
         .then((info) => {
           if (!info.has_update) return;
-          toast.info(
-            i18n.t("settings.updateAvailable", { version: info.latest_version }),
-            {
-              id: APP_UPDATE_TOAST_ID,
-              duration: 8000,
-              action: {
-                label: i18n.t("settings.viewUpdate"),
-                onClick: () => navigate(settingsLink("about")),
-              },
-            }
-          );
+          toast.info(i18n.t("settings.updateAvailable", { version: info.latest_version }), {
+            id: APP_UPDATE_TOAST_ID,
+            duration: 8000,
+            action: {
+              label: i18n.t("settings.viewUpdate"),
+              onClick: () => navigate(settingsLink("about")),
+            },
+          });
         })
         .catch((err) => {
           console.error("Startup app update check failed:", err);
         });
     }, 3000);
+
     return () => clearTimeout(timer);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading]);
+
+  // SID-108: one status call per host in Sync at startup, so a stuck host is
+  // noticed without opening it.
+  useEffect(() => {
+    api
+      .hostSyncStatusAll()
+      .then((hosts) => {
+        for (const host of hosts) {
+          const reason = host.error ?? api.hostSyncProblem(host.status);
+
+          if (reason) toast.warning(i18n.t("remoteHosts.syncStuck", { name: host.name, reason }));
+        }
+      })
+      .catch((err) => console.error("Startup host sync check failed:", err));
+  }, []);
 
   // Check skill updates on startup (non-blocking, silent). When the user has
   // opted in via the Settings toggle, also apply any available updates.
   useEffect(() => {
     // The round is this computer's: a host runs its own from its own app.
     if (loading || activeHostId !== null || managedSkills.length === 0) return;
+
     const hasGitSkills = managedSkills.some(
-      (s) => s.source_type === "git" || s.source_type === "skillssh"
+      (s) => s.source_type === "git" || s.source_type === "skillssh",
     );
-    if (!hasGitSkills || autoCheckInFlightRef.current) return;
+
+    if (!hasGitSkills || skillUpdateCheckedRef.current) return;
 
     // Delay to avoid slowing down initial render
     const timer = setTimeout(() => {
-      autoCheckInFlightRef.current = true;
+      skillUpdateCheckedRef.current = true;
       (async () => {
         try {
-          await api.checkAllSkillUpdates(false);
-          // Switched to a host meanwhile: the calls below would reach it.
-          if (getActiveHostId() !== null) return;
-          let skills = await api.getManagedSkills();
+          await invokeHost(null, "check_all_skill_updates", { force: false });
 
-          const autoUpdate = await api
-            .getSettings("auto_update_apply")
-            .catch(() => null);
-          if (autoUpdate === "on" && getActiveHostId() === null) {
+          // This updater round belongs to this computer even if the app has
+          // switched hosts while its local operation was running.
+          if (getActiveHostId() !== null) return;
+          const skills = await invokeHost<ManagedSkill[]>(null, "get_managed_skills");
+
+          // On unless turned off (SID-105); an unreadable setting counts as off.
+          const autoUpdate = await invokeHost<null | string>(null, "get_settings", {
+            key: "auto_update_apply",
+          }).catch(() => "off");
+
+          if ((autoUpdate ?? "on") === "on" && getActiveHostId() === null) {
             const ids = skills
               .filter(
                 (s) =>
                   s.update_status === "update_available" &&
-                  (s.source_type === "git" || s.source_type === "skillssh")
+                  (s.source_type === "git" || s.source_type === "skillssh"),
               )
               .map((s) => s.id);
+
             if (ids.length > 0) {
-              const result = await api.batchUpdateSkills(ids);
-              skills = await api.getManagedSkills();
+              const result = await invokeHost<Awaited<ReturnType<typeof api.batchUpdateSkills>>>(
+                null,
+                "batch_update_skills",
+                { skillIds: ids },
+              );
+
               if (result.refreshed > 0) {
-                toast.success(
-                  i18n.t("mySkills.autoUpdated", { count: result.refreshed })
-                );
+                toast.success(i18n.t("mySkills.autoUpdated", { count: result.refreshed }));
               }
+
               // Held back rather than applied: updating would have removed
               // files the new version does not have, and nobody was here to ask.
               if (result.held_back.length > 0) {
@@ -529,50 +761,56 @@ export function AppProvider({ children }: { children: ReactNode }) {
                   i18n.t("mySkills.batchHeldBack", {
                     count: result.held_back.length,
                     names: result.held_back.slice(0, 3).join("、"),
-                  })
+                  }),
                 );
               }
+
               if (result.failed.length > 0) {
                 console.warn("Auto-update failures:", result.failed);
                 toast.error(
                   i18n.t("mySkills.autoUpdateFailed", {
                     count: result.failed.length,
-                  })
+                  }),
                 );
               }
             }
           }
 
           if (getActiveHostId() !== null) return;
-          setManagedSkills(skills);
-          notifyUpdatableSkills(skills);
-          api.setSettings("auto_update_last_run_at", new Date().toISOString())
-            .catch(() => {});
+          const currentSkills = await refreshQuery(queryClient, managedSkillsQueryOptions(null));
+
+          if (getActiveHostId() === null) notifyUpdatableSkills(currentSkills);
+          invokeHost(null, "set_settings", {
+            key: "auto_update_last_run_at",
+            value: new Date().toISOString(),
+          }).catch(() => {});
         } catch (err) {
           // Startup round is non-blocking and does not toast on failure, but
           // log so a broken check/update is still diagnosable.
           console.error("Startup skill update round failed:", err);
-        } finally {
-          autoCheckInFlightRef.current = false;
         }
       })();
     }, 3000);
+
     return () => clearTimeout(timer);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, activeHostId, managedSkills.length]);
 
   // Refresh after a background auto-update round (Rust scheduler) or the
   // tray "check for updates" action finishes.
   useEffect(() => {
     const unlistenPromise = listenOnActiveHost("skills-auto-updated", async () => {
+      const hostId = getActiveHostId();
+
       try {
-        const skills = await api.getManagedSkills();
-        setManagedSkills(skills);
-        notifyUpdatableSkills(skills);
+        const skills = await refreshQuery(queryClient, managedSkillsQueryOptions(hostId));
+
+        if (getActiveHostId() === hostId) notifyUpdatableSkills(skills);
       } catch (error) {
         console.error("Failed to refresh after skills-auto-updated:", error);
       }
     });
+
     return () => {
       unlistenPromise
         .then((unlisten) => unlisten())
@@ -580,7 +818,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           console.error("Failed to unlisten skills-auto-updated:", error);
         });
     };
-  }, [notifyUpdatableSkills]);
+  }, [notifyUpdatableSkills, queryClient]);
 
   return (
     <AppContext.Provider
@@ -593,8 +831,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         projects,
         remoteHosts,
         activeHost: remoteHosts.find((host) => host.id === activeHostId) ?? null,
+        activeHostId,
         hostSession,
         connectingHostId,
+        updatingRemoteCliHostId,
+        openRemoteCliUpdate: (hostId: string) => setRemoteCliUpdateHostId(hostId),
+        getHostSwitchToken,
         switchHost,
         reconnectHost,
         loading,
@@ -611,20 +853,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
         refreshRemoteHosts,
         setViewedPresetId,
         applyPresetToDefault: handleApplyPresetToDefault,
-        clearAppError: () => setAppError(null),
         openHelp: () => setHelpOpen(true),
         closeHelp: () => setHelpOpen(false),
         openSkillDetailById: (skillId: string) => setDetailSkillId(skillId),
         closeSkillDetail: () => setDetailSkillId(null),
       }}
     >
-      {children}
+      <OperationsProvider hostId={activeHostId} remoteHosts={remoteHosts}>
+        {children}
+      </OperationsProvider>
+      <RemoteCliUpdateDialog
+        hostId={remoteCliUpdateHostId}
+        host={remoteHosts.find((host) => host.id === remoteCliUpdateHostId)}
+        refreshRemoteHosts={refreshRemoteHosts}
+        switchHost={switchHost}
+        getHostSwitchToken={getHostSwitchToken}
+        onClose={() => setRemoteCliUpdateHostId(null)}
+        onBusyChange={(hostId) => setUpdatingRemoteCliHostId(hostId)}
+      />
     </AppContext.Provider>
   );
 }
 
 export function useApp() {
   const ctx = useContext(AppContext);
+
   if (!ctx) throw new Error("useApp must be used within AppProvider");
+
   return ctx;
 }

@@ -1,23 +1,33 @@
 use anyhow::{Context, Result};
-use chrono::Utc;
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::time::{Duration, Instant};
 
 use super::git2_engine;
+use super::git_command::git_command;
 use super::git_credentials;
 use super::merge::protocol;
 use super::repo_lock::RepoLock;
 
-/// Create a `Command` for git that hides the console window on Windows.
-fn git_command() -> Command {
-    #[allow(unused_mut)]
-    let mut cmd = Command::new("git");
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    cmd
+/// Upper bound for a single network round-trip against the backup remote
+/// (fetch, push, ls-remote): 300s total deadline. Slow-but-moving HTTP
+/// transfers are caught earlier by the low-speed config below; this kills
+/// only a truly hung SSH/HTTPS session so it surfaces as an error the
+/// caller can handle (retry, skip, go offline), never as a lock the whole
+/// app waits on. Local-only commands bypass this and are unaffected.
+const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Subcommands that reach the network. Only these get the killable wait;
+/// everything else keeps the plain blocking `output()` (they are local and
+/// cannot wedge the repo lock on a dead socket).
+fn is_network_command(args: &[&str]) -> bool {
+    matches!(args.first(), Some(cmd) if {
+        let cmd = cmd.trim_start_matches('-');
+        matches!(
+            cmd,
+            "fetch" | "push" | "pull" | "ls-remote" | "clone" | "archive"
+        )
+    })
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -51,19 +61,18 @@ pub struct GitBackupStatus {
     pub upstream_health: String,
 }
 
+/// One commit in the Sync history (SID-99, SID-109). Any of them can be
+/// restored.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct GitBackupVersion {
-    /// Snapshot tag name (e.g. sm-v-20260318-153012-abc1234)
-    pub tag: String,
-    /// Commit SHA this snapshot points to (short)
+pub struct SyncHistoryEntry {
+    /// Full commit id; restore takes it.
     pub commit: String,
-    /// Commit message at this snapshot
     pub message: String,
     /// Commit timestamp (ISO 8601)
     pub committed_at: String,
-    /// Commit author name — the device name of the machine that made this
-    /// backup (§4.3). Empty for commits from before device naming existed.
-    pub author: String,
+    /// The host that made the commit: its author name (§4.3). Empty for
+    /// commits from before device naming existed.
+    pub host: String,
 }
 
 /// Default device name derived from the machine's hostname (macOS appends
@@ -281,11 +290,24 @@ pub fn init_repo(skills_dir: &Path, device_name: &str) -> Result<()> {
 }
 
 pub(crate) fn init_repo_unlocked(skills_dir: &Path, device_name: &str) -> Result<()> {
+    crate::core::resource_store::check_library_transactions()?;
     if skills_dir.join(".git").exists() {
         anyhow::bail!("Already a git repository");
     }
 
-    run_git_checked(skills_dir, &["init"])?;
+    // Pin the classic ref format: libgit2 cannot open reftable repositories,
+    // and the user's git may default to it via config or the environment.
+    let output = git_command()
+        .args(["-c", "init.defaultRefFormat=files", "init"])
+        .env_remove("GIT_DEFAULT_REF_FORMAT")
+        .current_dir(skills_dir)
+        .output()?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "git init failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
     run_git_checked(skills_dir, &["checkout", "-b", "main"])?;
 
     // Identity must exist before the initial commit: on machines without a
@@ -307,6 +329,9 @@ pub(crate) fn init_repo_unlocked(skills_dir: &Path, device_name: &str) -> Result
 
     // Initial commit
     run_git_checked(skills_dir, &["add", "-A"])?;
+    let repo = git2::Repository::open(skills_dir)?;
+    let tree_id = repo.index()?.write_tree()?;
+    crate::core::resource_sync::validate_tree(&repo, &repo.find_tree(tree_id)?)?;
     run_git_checked(
         skills_dir,
         &[
@@ -401,20 +426,7 @@ pub fn remote_has_heads(url: &str) -> Result<bool> {
         return Ok(refs.iter().any(|r| r.starts_with("refs/heads/")));
     }
     let env = git_credentials::credential_env_for_url(url);
-    let output = git_command()
-        .args(["ls-remote", "--heads"])
-        .arg(url)
-        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .output()
-        .context("Failed to run git command")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!(
-            "git ls-remote failed: {}",
-            redact_urls_in_text(stderr.trim())
-        );
-    }
-    Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
+    Ok(!run_git_env(Path::new("."), &["ls-remote", "--heads", "--", url], &env)?.is_empty())
 }
 
 /// Remove the remote origin. Idempotent: succeeds when the repo or the
@@ -448,7 +460,29 @@ pub fn commit_all(skills_dir: &Path, message: &str) -> Result<()> {
 }
 
 pub(crate) fn commit_all_unlocked(skills_dir: &Path, message: &str) -> Result<()> {
+    if !stage_and_commit(skills_dir, message)? {
+        log::info!("git commit: working tree clean, nothing to commit");
+        anyhow::bail!("Nothing to commit");
+    }
+    Ok(())
+}
+
+/// Commit anything uncommitted and say whether there was a commit. With
+/// `core.autocrlf` (the Git for Windows default), `git status` reports a file
+/// whose line endings were rewritten as changed even though staging finds
+/// nothing new, so an empty commit here is not an error.
+pub(crate) fn commit_changes_unlocked(skills_dir: &Path, message: &str) -> Result<bool> {
+    if !has_uncommitted_changes(skills_dir)? {
+        return Ok(false);
+    }
+    stage_and_commit(skills_dir, message)
+}
+
+/// Stage everything and commit it. False when staging left nothing to commit.
+fn stage_and_commit(skills_dir: &Path, message: &str) -> Result<bool> {
+    crate::core::resource_store::check_library_transactions()?;
     ensure_repo(skills_dir)?;
+    crate::core::resource_sync::check_current_writer(&git2::Repository::open(skills_dir)?)?;
     ensure_gitignore(skills_dir)?;
     // Cleanup, not a precondition: a failure here means the backup carries a few
     // stale `.pyc` entries, which is not a reason to refuse to back up at all.
@@ -470,11 +504,15 @@ pub(crate) fn commit_all_unlocked(skills_dir: &Path, message: &str) -> Result<()
 
     run_git_checked(skills_dir, &["add", "-A"])?;
 
+    // Validate portable definitions before a commit can carry them to backup.
+    // Invalid MCP values must not enter history through a manual file edit.
+    let repo = git2::Repository::open(skills_dir)?;
+    let tree_id = repo.index()?.write_tree()?;
+    crate::core::resource_sync::validate_tree(&repo, &repo.find_tree(tree_id)?)?;
+
     // Check if there's anything to commit
-    let status = run_git(skills_dir, &["status", "--porcelain"])?;
-    if status.is_empty() {
-        log::info!("git commit: working tree clean, nothing to commit");
-        anyhow::bail!("Nothing to commit");
+    if run_git(skills_dir, &["status", "--porcelain"])?.is_empty() {
+        return Ok(false);
     }
 
     run_git_checked(
@@ -482,7 +520,7 @@ pub(crate) fn commit_all_unlocked(skills_dir: &Path, message: &str) -> Result<()
         &["commit", "-m", &protocol::app_commit_message(message)],
     )?;
     log::info!("git commit: committed staged changes");
-    Ok(())
+    Ok(true)
 }
 
 /// Delete `refs/skills-manager/*` copies that a mirror / push-all style
@@ -565,7 +603,13 @@ pub fn push(skills_dir: &Path) -> Result<()> {
 }
 
 pub(crate) fn push_unlocked(skills_dir: &Path) -> Result<()> {
+    crate::core::resource_store::check_library_transactions()?;
     ensure_repo(skills_dir)?;
+    let repo = git2::Repository::open(skills_dir)?;
+    crate::core::resource_sync::check_current_writer(&repo)?;
+    if let Ok(head) = repo.head().and_then(|head| head.peel_to_tree()) {
+        crate::core::resource_sync::validate_tree(&repo, &head)?;
+    }
 
     let branch = run_git(skills_dir, &["rev-parse", "--abbrev-ref", "HEAD"])
         .unwrap_or_else(|_| "main".to_string());
@@ -577,11 +621,16 @@ pub(crate) fn push_unlocked(skills_dir: &Path) -> Result<()> {
 
     let env = remote_credential_env(skills_dir);
 
-    // Push branch first; if no upstream, set it.
+    // Retry with `-u` only when there is no upstream. Never retry auth or
+    // network failures on a branch that is already tracking its remote.
     let result = run_git_env(skills_dir, &["push"], &env);
     if result.is_err() {
-        log::info!("git push: no upstream tracking, retrying with -u origin {branch}");
-        run_git_env_checked(skills_dir, &["push", "-u", "origin", &branch], &env)?;
+        if run_git(skills_dir, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_err() {
+            log::info!("git push: no upstream tracking, retrying with -u origin {branch}");
+            run_git_env_checked(skills_dir, &["push", "-u", "origin", &branch], &env)?;
+        } else {
+            result?;
+        }
     }
 
     // Snapshot tags are lightweight (by design), so `--follow-tags` will not include them.
@@ -615,15 +664,12 @@ pub(crate) fn push_unlocked(skills_dir: &Path) -> Result<()> {
             .collect();
 
         if !missing_tag_refs.is_empty() {
-            let mut cmd = git_command();
-            cmd.arg("-C").arg(skills_dir).arg("push").arg("origin");
-            cmd.args(&missing_tag_refs);
-            cmd.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
             let pushed = missing_tag_refs.len();
-            let output = cmd.output().context("Failed to run git command")?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                let redacted = redact_urls_in_text(&stderr);
+            let mut owned: Vec<String> = vec!["push".to_string(), "origin".to_string()];
+            owned.extend(missing_tag_refs);
+            let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
+            if let Err(e) = run_git_env(skills_dir, &refs, &env) {
+                let redacted = redact_urls_in_text(&e.to_string());
                 log::warn!("git push: snapshot tag push failed: {redacted}");
                 anyhow::bail!("git command failed: {}", redacted);
             }
@@ -724,8 +770,8 @@ pub(crate) fn fetch_branch(skills_dir: &Path, branch: &str) -> Result<()> {
 }
 
 /// Line-level merge of the already-fetched remote branch via system git —
-/// used by the `merge_engine=system` escape hatch and as the legacy fallback
-/// of the object engine (merge-engine design §6).
+/// the legacy fallback of the object engine for a remote written only by
+/// pre-protocol clients (merge-engine design §6).
 ///
 /// The merge commit carries the protocol trailer (`app_commit`): without it,
 /// this app's own line merge would read as an old-client double-parent
@@ -752,136 +798,71 @@ pub(crate) fn merge_branch_system(skills_dir: &Path, branch: &str) -> Result<()>
     Ok(())
 }
 
-/// Create an annotated snapshot tag on current HEAD.
-pub fn create_snapshot_tag(skills_dir: &Path) -> Result<String> {
-    let _lock = RepoLock::acquire_foreground("git snapshot")?;
-    create_snapshot_tag_unlocked(skills_dir)
-}
-
-pub(crate) fn create_snapshot_tag_unlocked(skills_dir: &Path) -> Result<String> {
+/// The Sync history, newest first: every commit in this library's history,
+/// with the host that made it. New snapshot tags stopped (SID-109); the git
+/// log is the history.
+pub fn sync_history(skills_dir: &Path, limit: Option<usize>) -> Result<Vec<SyncHistoryEntry>> {
     ensure_repo(skills_dir)?;
-
-    // Reuse an existing snapshot tag on HEAD to avoid duplicate history entries
-    // when a previous sync created a tag but push failed.
-    let existing_on_head = run_git(
-        skills_dir,
-        &[
-            "tag",
-            "--points-at",
-            "HEAD",
-            "--list",
-            "sm-v-*",
-            "--sort=-creatordate",
-        ],
-    )?;
-    if let Some(tag) = existing_on_head
-        .lines()
-        .find(|line| !line.trim().is_empty())
-    {
-        let tag = tag.trim().to_string();
-        log::info!("git snapshot: reusing existing tag {tag} on HEAD");
-        return Ok(tag);
-    }
-
-    let short_sha = run_git(skills_dir, &["rev-parse", "--short", "HEAD"])?;
-    let timestamp = Utc::now().format("%Y%m%d-%H%M%S");
-    let mut tag = format!("sm-v-{}-{}", timestamp, short_sha);
-
-    // Avoid collision when multiple snapshots happen within the same second.
-    if run_git(
-        skills_dir,
-        &["rev-parse", "-q", "--verify", &format!("refs/tags/{tag}")],
-    )
-    .is_ok()
-    {
-        let millis = Utc::now().timestamp_subsec_millis();
-        tag = format!("sm-v-{}-{:03}-{}", timestamp, millis, short_sha);
-    }
-
-    // Use lightweight tag to avoid requiring git user.name/user.email on client machines.
-    run_git_checked(skills_dir, &["tag", &tag])?;
-    log::info!("git snapshot: created tag {tag}");
-    Ok(tag)
-}
-
-/// List snapshot versions, newest first.
-pub fn list_snapshot_versions(
-    skills_dir: &Path,
-    limit: Option<usize>,
-) -> Result<Vec<GitBackupVersion>> {
-    ensure_repo(skills_dir)?;
-    let tags = run_git(
-        skills_dir,
-        &["tag", "--list", "sm-v-*", "--sort=-creatordate"],
-    )?;
-    if tags.trim().is_empty() {
+    let max = limit.unwrap_or(50).to_string();
+    // An unborn branch has no history yet.
+    if run_git(skills_dir, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
         return Ok(Vec::new());
     }
-
-    let max = limit.unwrap_or(30);
-    let mut versions = Vec::new();
-    for tag in tags.lines().take(max) {
-        let commit = run_git(skills_dir, &["rev-list", "-n", "1", tag]).unwrap_or_default();
-        let short_commit = if commit.len() > 8 {
-            commit[..8].to_string()
-        } else {
-            commit.clone()
-        };
-        // Author, date and message in one call; message last because it is
-        // the only field that could contain the separator.
-        let line = run_git(skills_dir, &["log", "-1", "--format=%an%x1f%cI%x1f%s", tag])
-            .unwrap_or_default();
-        let mut parts = line.splitn(3, '\u{1f}');
-        let author = parts.next().unwrap_or_default().to_string();
-        let committed_at = parts.next().unwrap_or_default().to_string();
-        let message = parts.next().unwrap_or_default().to_string();
-
-        versions.push(GitBackupVersion {
-            tag: tag.to_string(),
-            commit: short_commit,
-            message,
-            committed_at,
-            author,
-        });
-    }
-
-    Ok(versions)
+    let log = run_git(
+        skills_dir,
+        &["log", "-n", &max, "--format=%H%x1f%an%x1f%cI%x1f%s"],
+    )?;
+    Ok(log
+        .lines()
+        .filter_map(|line| {
+            // Message last: it is the only field that could hold the separator.
+            let mut parts = line.splitn(4, '\u{1f}');
+            Some(SyncHistoryEntry {
+                commit: parts.next()?.to_string(),
+                host: parts.next()?.to_string(),
+                committed_at: parts.next()?.to_string(),
+                message: parts.next().unwrap_or_default().to_string(),
+            })
+        })
+        .collect())
 }
 
-/// Restore skills files to a snapshot tag by creating a new restore commit.
-/// Returns the safety-point tag capturing the pre-restore state.
+/// Restore the library to a point in its history by creating a new restore
+/// commit. `point` is a commit from the Sync history or a legacy `sm-v-*`
+/// snapshot tag.
 #[allow(dead_code)]
-pub fn restore_snapshot_version(skills_dir: &Path, tag: &str) -> Result<String> {
+pub fn restore_snapshot_version(skills_dir: &Path, point: &str) -> Result<()> {
     let _lock = RepoLock::acquire_foreground("git restore snapshot")?;
-    restore_snapshot_version_unlocked(skills_dir, tag)
+    restore_snapshot_version_unlocked(skills_dir, point)
 }
 
-pub(crate) fn restore_snapshot_version_unlocked(skills_dir: &Path, tag: &str) -> Result<String> {
+pub(crate) fn restore_snapshot_version_unlocked(skills_dir: &Path, point: &str) -> Result<()> {
+    crate::core::resource_store::check_library_transactions()?;
     ensure_repo(skills_dir)?;
 
-    if !tag.starts_with("sm-v-") {
-        anyhow::bail!("Invalid snapshot tag");
-    }
-    run_git_checked(
-        skills_dir,
-        &["rev-parse", "-q", "--verify", &format!("refs/tags/{tag}")],
-    )?;
-
-    log::info!("git restore: switching skills library to {tag}");
+    let repo = git2::Repository::open(skills_dir)?;
+    let target = restore_point(&repo, point)?;
+    // The commit message names the point; a commit by its short id.
+    let label = if point.starts_with("sm-v-") {
+        point.to_string()
+    } else {
+        target.to_string()[..7].to_string()
+    };
+    log::info!("git restore: switching skills library to {label}");
+    let snapshot = repo.find_commit(target)?.tree()?;
+    crate::core::resource_sync::validate_tree(&repo, &snapshot)?;
 
     // Safety point first (§3.5): the pre-restore state — including any
-    // uncommitted edits — becomes a user-visible snapshot the user can return
-    // to from the backup history. This is what makes restore always undoable.
-    let status = run_git(skills_dir, &["status", "--porcelain"])?;
-    if !status.is_empty() {
-        commit_all_unlocked(skills_dir, "backup before restore")?;
-    }
-    let safety_tag = create_snapshot_tag_unlocked(skills_dir)?;
+    // uncommitted edits — is committed, so it stays in the Sync history and
+    // the restore can be undone from there.
+    commit_changes_unlocked(skills_dir, "backup before restore")?;
+    let safety_point = run_git(skills_dir, &["rev-parse", "HEAD"])?;
+    let target = target.to_string();
 
     let restore_result: Result<()> = (|| {
         // Align working tree + index to snapshot tree exactly (including deletions),
         // then commit as a forward change.
-        run_git_checked(skills_dir, &["read-tree", "--reset", "-u", tag])?;
+        run_git_checked(skills_dir, &["read-tree", "--reset", "-u", &target])?;
 
         // Sticky protocol marker (§6): a pre-protocol snapshot self-heals on
         // the restore commit instead of resurrecting a marker-less tree.
@@ -902,8 +883,7 @@ pub(crate) fn restore_snapshot_version_unlocked(skills_dir: &Path, tag: &str) ->
                     "commit",
                     "-m",
                     &protocol::app_commit_message(&format!(
-                        "restore: switch skills library to {}",
-                        tag
+                        "restore: switch skills library to {label}"
                     )),
                 ],
             )?;
@@ -913,222 +893,34 @@ pub(crate) fn restore_snapshot_version_unlocked(skills_dir: &Path, tag: &str) ->
 
     match restore_result {
         Ok(()) => {
-            log::info!("git restore: completed restore to {tag} (safety point {safety_tag})");
-            Ok(safety_tag)
+            log::info!("git restore: completed restore to {label} (safety point {safety_point})");
+            Ok(())
         }
         Err(err) => {
             // Best-effort rollback to the safety point (pre-restore HEAD).
-            let _ = run_git_checked(skills_dir, &["read-tree", "--reset", "-u", &safety_tag]);
+            let _ = run_git_checked(skills_dir, &["read-tree", "--reset", "-u", &safety_point]);
             Err(err)
                 .context("Restore failed after mutating working tree; attempted automatic rollback")
         }
     }
 }
 
-/// Clone a remote repository into the skills directory.
-/// The skills directory must be empty or non-existent.
-#[allow(dead_code)]
-pub fn clone_into(skills_dir: &Path, url: &str) -> Result<()> {
-    let _lock = RepoLock::acquire_foreground("git clone")?;
-    clone_into_unlocked(skills_dir, url)
-}
-
-/// Clone variant that refuses to merge a populated non-git directory into the
-/// cloned repo. Used by agent-facing entry points (e.g. CLI `--skills-root`)
-/// where an accidental pointing at an unrelated populated directory would
-/// otherwise silently absorb its contents.
-///
-/// The check runs inside the same `RepoLock` as the clone, so any other
-/// skills-manager process attempting to populate the target between check
-/// and clone is serialized.
-pub fn clone_into_strict(skills_dir: &Path, url: &str) -> Result<()> {
-    let _lock = RepoLock::acquire_foreground("git clone")?;
-    ensure_clean_clone_target(skills_dir)?;
-    clone_into_unlocked(skills_dir, url)
-}
-
-/// Refuse a clone target that is a file, or a non-empty directory that is not
-/// already a git repo. An empty or non-existent target is fine, and an
-/// existing `.git` is left to `clone_into_unlocked` to reject with its own
-/// message. Pure logic — no locking — so callers must hold their own lock if
-/// they need atomicity with a subsequent operation.
-fn ensure_clean_clone_target(skills_dir: &Path) -> Result<()> {
-    if !skills_dir.exists() {
-        return Ok(());
-    }
-    if skills_dir.join(".git").exists() {
-        return Ok(());
-    }
-    if skills_dir.is_file() {
-        anyhow::bail!(
-            "refusing to clone into {}: path exists and is a file, not a directory",
-            skills_dir.display()
-        );
-    }
-    let mut entries = std::fs::read_dir(skills_dir)
-        .with_context(|| format!("Failed to read clone target {}", skills_dir.display()))?;
-    if entries.next().is_some() {
-        anyhow::bail!(
-            "refusing to clone into {}: directory is non-empty and not a git repo. \
-             Files in the target would be silently merged into the cloned repo. \
-             Point the target at an empty or non-existent directory.",
-            skills_dir.display()
-        );
-    }
-    Ok(())
-}
-
-/// Reset a local repo by clearing its `.git` then cloning from the remote.
-/// The existing skill files are preserved through the same backup-then-merge flow
-/// used by `clone_into_unlocked`. The previous `.git` is moved to a sibling
-/// directory and only deleted after a successful clone, so a failed re-clone
-/// (e.g., network/auth error) restores the original repository state instead
-/// of permanently losing history, snapshots, and remotes.
-pub(crate) fn reclone_from_remote_unlocked(skills_dir: &Path, url: &str) -> Result<()> {
-    let git_dir = skills_dir.join(".git");
-    if !git_dir.exists() {
-        return clone_into_unlocked(skills_dir, url);
-    }
-
-    log::info!("git reclone: re-cloning from remote, preserving local skills");
-    let ts = Utc::now().format("%Y%m%d-%H%M%S");
-    let git_backup = skills_dir.with_file_name(format!("skills-git-recovery-{ts}"));
-    if git_backup.exists() {
-        std::fs::remove_dir_all(&git_backup)?;
-    }
-    std::fs::rename(&git_dir, &git_backup)
-        .context("Failed to move existing .git aside before re-clone")?;
-
-    match clone_into_unlocked(skills_dir, url) {
-        Ok(()) => {
-            let _ = std::fs::remove_dir_all(&git_backup);
-            Ok(())
-        }
-        Err(e) => {
-            // Two failure shapes are possible inside clone_into_unlocked:
-            //   1. `git clone` itself failed: clone_into_unlocked already
-            //      restored skill files from skills-backup-before-clone, and
-            //      no `.git` exists in skills_dir.
-            //   2. `git clone` succeeded but the subsequent merge_backup
-            //      step failed: skills_dir now contains a fresh `.git` plus
-            //      partially-merged files, and the user's original files are
-            //      still parked at skills-backup-before-clone.
-            // In case 2 we must tear down the partial clone and restore the
-            // pre-clone user files before renaming our saved .git back, or
-            // the rename collides with the new .git and silently leaves the
-            // user inside the wrong repository.
-            let new_git_dir = skills_dir.join(".git");
-            if new_git_dir.exists() {
-                let pre_clone_backup = skills_dir.with_file_name("skills-backup-before-clone");
-                let _ = std::fs::remove_dir_all(skills_dir);
-                if pre_clone_backup.exists() {
-                    let _ = std::fs::rename(&pre_clone_backup, skills_dir);
-                }
-            }
-            if !skills_dir.exists() {
-                let _ = std::fs::create_dir_all(skills_dir);
-            }
-            if let Err(restore_err) = std::fs::rename(&git_backup, skills_dir.join(".git")) {
-                anyhow::bail!(
-                    "Re-clone failed: {e}. Could not restore previous .git directory ({restore_err}); a backup is kept at {}",
-                    git_backup.display()
-                );
-            }
-            Err(e)
-        }
-    }
-}
-
+/// Clone only into the freshly created, empty Join staging directory.
+/// The live library and its repository are preserved by sync_join.
 pub(crate) fn clone_into_unlocked(skills_dir: &Path, url: &str) -> Result<()> {
-    if skills_dir.join(".git").exists() {
-        anyhow::bail!("Skills directory is already a git repository");
+    if git2_engine::applies_to(url) {
+        return git2_engine::clone(url, skills_dir);
     }
-
-    // If skills dir has content, move it aside temporarily
-    let has_existing = skills_dir.exists()
-        && std::fs::read_dir(skills_dir)
-            .map(|mut d| d.next().is_some())
-            .unwrap_or(false);
-
-    let backup_dir = if has_existing {
-        let backup = skills_dir.with_file_name("skills-backup-before-clone");
-        if backup.exists() {
-            std::fs::remove_dir_all(&backup)?;
-        }
-        std::fs::rename(skills_dir, &backup)?;
-        Some(backup)
-    } else {
-        None
-    };
-
-    log::info!(
-        "git clone: cloning {} (existing_local_content={has_existing})",
-        redact_url(url)
-    );
-
-    // Clone
-    let clone_result: Result<()> = if git2_engine::applies_to(url) {
-        git2_engine::clone(url, skills_dir)
-    } else {
-        let env = git_credentials::credential_env_for_url(url);
-        let output = git_command()
-            .arg("clone")
-            .arg(url)
-            .arg(skills_dir)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .output();
-        match output {
-            Ok(o) if o.status.success() => Ok(()),
-            Ok(o) => {
-                let stderr = String::from_utf8_lossy(&o.stderr);
-                let detail = stderr.trim();
-                if detail.is_empty() {
-                    Err(anyhow::anyhow!(
-                        "git clone failed with exit code {}",
-                        o.status
-                    ))
-                } else {
-                    Err(anyhow::anyhow!(
-                        "git clone failed: {}",
-                        redact_urls_in_text(detail)
-                    ))
-                }
-            }
-            Err(e) => Err(anyhow::Error::new(e).context("Failed to spawn git clone")),
-        }
-    };
-
-    match clone_result {
-        Ok(()) => {
-            // Merge back any existing skills that don't conflict
-            if let Some(backup) = backup_dir {
-                merge_backup(&backup, skills_dir).with_context(|| {
-                    format!(
-                        "Failed to merge local backup into cloned repository. Backup kept at {}",
-                        backup.display()
-                    )
-                })?;
-                std::fs::remove_dir_all(&backup)?;
-            }
-            log::info!("git clone: done");
-            Ok(())
-        }
-        Err(e) => {
-            // Restore backup on failure. A partial git2 clone can leave a
-            // half-created target (system git cleans up after itself);
-            // clear it so a retry doesn't hit "already a git repository".
-            if let Some(backup) = backup_dir {
-                let _ = std::fs::remove_dir_all(skills_dir);
-                let _ = std::fs::rename(&backup, skills_dir);
-            } else if skills_dir.join(".git").exists() {
-                let _ = std::fs::remove_dir_all(skills_dir);
-            }
-            log::warn!("git clone: failed: {e:#}");
-            Err(e)
-        }
-    }
+    let env = git_credentials::credential_env_for_url(url);
+    let mut cmd = git_command();
+    cmd.args(NETWORK_ARGS)
+        .args(["-c", "init.defaultRefFormat=files", "clone", "--", url])
+        .arg(skills_dir)
+        .env_remove("GIT_DEFAULT_REF_FORMAT")
+        .envs(env);
+    run_network_command(cmd, "clone", NETWORK_TIMEOUT)
+        .map(|_| ())
+        .context("git clone failed")
 }
 
 /// Count distinct top-level directories touched by a `git status --porcelain`
@@ -1199,7 +991,13 @@ fn oversized_skill_dirs(skills_dir: &Path, limit: u64) -> (Vec<(String, u64)>, u
                 total_bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
                 continue;
             }
-            if entry.file_type().is_dir() && super::skill_metadata::is_valid_skill_dir(path) {
+            if entry.file_type().is_dir()
+                && !path
+                    .strip_prefix(skills_dir)
+                    .ok()
+                    .is_some_and(|p| p.starts_with(".agents-manager"))
+                && super::skill_metadata::is_valid_skill_dir(path)
+            {
                 let bytes = dir_size(path);
                 total_bytes += bytes;
                 if bytes > limit {
@@ -1388,6 +1186,20 @@ fn ensure_repo(skills_dir: &Path) -> Result<()> {
     if !skills_dir.join(".git").exists() {
         anyhow::bail!("Skills directory is not a git repository. Initialize it first.");
     }
+    ensure_files_ref_format(skills_dir)
+}
+
+/// libgit2 (merge, git2 engine) cannot open a reftable repository; it would
+/// fail later with an opaque "invalid ref" error. Created when the user's git
+/// defaults to reftable. Migrating rewrites the user's refs, so we only explain.
+pub(crate) fn ensure_files_ref_format(skills_dir: &Path) -> Result<()> {
+    if skills_dir.join(".git").join("reftable").is_dir() {
+        anyhow::bail!(
+            "The skills library's git repository uses the reftable format, which Skills Manager cannot read. \
+             Close other git tools, run `git -C \"{}\" refs migrate --ref-format=files` (Git 2.48+), then try again.",
+            skills_dir.display()
+        );
+    }
     Ok(())
 }
 
@@ -1417,6 +1229,7 @@ fn remove_tmp_metadata_files(skills_dir: &Path) {
 }
 
 pub(crate) fn ensure_no_interrupted_git_operation(skills_dir: &Path) -> Result<()> {
+    ensure_files_ref_format(skills_dir)?;
     let git_dir = skills_dir.join(".git");
     for marker in ["MERGE_HEAD", "index.lock", "rebase-merge", "rebase-apply"] {
         if git_dir.join(marker).exists() {
@@ -1532,6 +1345,12 @@ fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 fn run_git_env(dir: &Path, args: &[&str], envs: &[(String, String)]) -> Result<String> {
+    // Network commands run under a killable wait: without it a wedged
+    // SSH/HTTPS session blocks forever, and every caller holding the
+    // central-repo lock wedges with it (the "repository is busy" storm).
+    if is_network_command(args) {
+        return run_git_env_killable(dir, args, envs, NETWORK_TIMEOUT);
+    }
     let output = git_command()
         .arg("-C")
         .arg(dir)
@@ -1539,7 +1358,89 @@ fn run_git_env(dir: &Path, args: &[&str], envs: &[(String, String)]) -> Result<S
         .envs(envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .output()
         .context("Failed to run git command")?;
+    check_git_output(&output)
+}
 
+// These flags bound slow HTTP transfers. Git ignores them for SSH.
+const NETWORK_ARGS: &[&str] = &[
+    "-c",
+    "http.lowSpeedLimit=1000",
+    "-c",
+    "http.lowSpeedTime=60",
+];
+
+fn run_git_env_killable(
+    dir: &Path,
+    args: &[&str],
+    envs: &[(String, String)],
+    timeout: Duration,
+) -> Result<String> {
+    let mut cmd = git_command();
+    cmd.arg("-C")
+        .arg(dir)
+        .args(NETWORK_ARGS)
+        .args(args)
+        .envs(envs.iter().map(|(k, v)| (k, v)));
+    run_network_command(cmd, args[0], timeout)
+}
+
+fn run_network_command(
+    mut cmd: std::process::Command,
+    operation: &str,
+    timeout: Duration,
+) -> Result<String> {
+    use std::process::Stdio;
+    let mut child = cmd
+        // Never let a remote ask for input: without this a credential or
+        // host-key prompt blocks reads on stdin forever, past any timeout.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Failed to run git command")?;
+
+    // Drain both pipes on threads so the child never blocks on a full pipe.
+    let (_stderr_rx, stderr_thread) =
+        super::git_fetcher::spawn_stderr_collector(child.stderr.take(), false);
+    let child_stdout = child.stdout.take();
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut stdout) = child_stdout {
+            let _ = stdout.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!("Failed to wait for git: {e:#}");
+            }
+            Ok(Some(status)) => {
+                let output = std::process::Output {
+                    status,
+                    stdout: stdout_thread.join().unwrap_or_default(),
+                    stderr: stderr_thread.join().unwrap_or_default().into_bytes(),
+                };
+                return check_git_output(&output);
+            }
+            Ok(None) => {
+                if Instant::now() > deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    anyhow::bail!("git {} timed out after {}s", operation, timeout.as_secs());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+fn check_git_output(output: &std::process::Output) -> Result<String> {
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     } else {
@@ -1599,43 +1500,6 @@ fn get_ahead_behind(dir: &Path) -> Result<(u32, u32)> {
     }
 }
 
-/// Merge backup directory contents into the cloned repo (non-conflicting files only).
-fn merge_backup(backup: &Path, target: &Path) -> Result<()> {
-    crate::core::sync_engine::ensure_dst_not_inside_src(backup, target)?;
-    let entries = std::fs::read_dir(backup)?;
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        let dest = target.join(&name);
-        if !dest.exists() && name != ".git" {
-            if entry.file_type()?.is_dir() {
-                copy_dir_all(&entry.path(), &dest)?;
-            } else {
-                std::fs::copy(entry.path(), &dest)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        // Skip symlinks to prevent following links outside the source directory
-        if ty.is_symlink() {
-            continue;
-        }
-        if ty.is_dir() {
-            copy_dir_all(&entry.path(), &dst.join(entry.file_name()))?;
-        } else {
-            std::fs::copy(entry.path(), dst.join(entry.file_name()))?;
-        }
-    }
-    Ok(())
-}
-
 fn redact_urls_in_text(text: &str) -> String {
     text.split_whitespace()
         .map(redact_url)
@@ -1671,6 +1535,27 @@ fn redact_url(url: &str) -> String {
     }
 }
 
+/// The commit a restore point names: a legacy `sm-v-*` tag, or a commit id
+/// (full or abbreviated) in the current history. Anything else is refused,
+/// so a restore can't reach outside the library's own history.
+fn restore_point(repo: &git2::Repository, point: &str) -> Result<git2::Oid> {
+    let commit = if point.starts_with("sm-v-") {
+        repo.revparse_single(&format!("refs/tags/{point}"))
+    } else if point.len() >= 4 && point.chars().all(|c| c.is_ascii_hexdigit()) {
+        repo.revparse_single(point)
+    } else {
+        anyhow::bail!("Invalid restore point");
+    }
+    .and_then(|object| object.peel_to_commit())
+    .context("Unknown restore point")?
+    .id();
+    let head = repo.head()?.peel_to_commit()?.id();
+    if commit != head && !repo.graph_descendant_of(head, commit)? {
+        anyhow::bail!("Restore point is not in this library's history");
+    }
+    Ok(commit)
+}
+
 fn parse_restored_from_tag_message(message: &str) -> Option<String> {
     let prefix = "restore: switch skills library to ";
     let tag = message.strip_prefix(prefix)?.trim();
@@ -1684,6 +1569,7 @@ fn parse_restored_from_tag_message(message: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     // ── redact_url ──
 
@@ -1878,13 +1764,15 @@ mod tests {
             "公司 Windows"
         );
 
-        // And the snapshot history exposes the author per entry.
-        let tag = create_snapshot_tag_unlocked(dir).unwrap();
-        let versions = list_snapshot_versions(dir, None).unwrap();
-        let entry = versions.iter().find(|v| v.tag == tag).unwrap();
-        assert_eq!(entry.author, "公司 Windows");
-        assert_eq!(entry.message, "backup");
-        assert!(!entry.committed_at.is_empty());
+        // And the Sync history names the host per entry, newest first.
+        let history = sync_history(dir, None).unwrap();
+        assert_eq!(history[0].host, "公司 Windows");
+        assert_eq!(history[0].message, "backup");
+        assert_eq!(
+            history[0].commit,
+            run_git(dir, &["rev-parse", "HEAD"]).unwrap()
+        );
+        assert!(!history[0].committed_at.is_empty());
     }
 
     #[test]
@@ -2014,9 +1902,8 @@ mod tests {
         )
         .unwrap();
 
-        // A pre-protocol snapshot: simulate by committing a tree with the
-        // marker removed, tagging it, then restoring it.
-        let snapshot_tag = create_snapshot_tag_unlocked(dir).unwrap();
+        // Restore the init commit later.
+        let init_commit = run_git(dir, &["rev-parse", "HEAD"]).unwrap();
         std::fs::write(dir.join("note.md"), "x").unwrap();
         commit_all_unlocked(dir, "backup").unwrap();
         let body = run_git(dir, &["log", "-1", "--format=%B"]).unwrap();
@@ -2024,8 +1911,7 @@ mod tests {
 
         // Restore an old snapshot (which does carry protocol.json since init
         // wrote it) — restore commit must carry the trailer too.
-        let safety = restore_snapshot_version_unlocked(dir, &snapshot_tag).unwrap();
-        assert!(safety.starts_with("sm-v-"));
+        restore_snapshot_version_unlocked(dir, &init_commit).unwrap();
         let body = run_git(dir, &["log", "-1", "--format=%B"]).unwrap();
         assert!(protocol::has_protocol_trailer(&body), "restore: {body}");
         run_git(
@@ -2065,7 +1951,9 @@ mod tests {
         std::fs::write(dir.join("skill-a/SKILL.md"), "v1").unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-m", "pre-protocol"]);
-        let old_tag = create_snapshot_tag_unlocked(dir).unwrap();
+        // Snapshot tags from before Sync still restore.
+        let old_tag = "sm-v-20260101-000000-abc1234";
+        git(&["tag", old_tag]);
 
         // A protocol-era commit follows.
         std::fs::write(dir.join("skill-a/SKILL.md"), "v2").unwrap();
@@ -2078,7 +1966,7 @@ mod tests {
 
         // Restoring the pre-protocol snapshot must not resurrect a
         // marker-less tree: the restore commit re-adds protocol.json (sticky).
-        restore_snapshot_version_unlocked(dir, &old_tag).unwrap();
+        restore_snapshot_version_unlocked(dir, old_tag).unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.join("skill-a/SKILL.md")).unwrap(),
             "v1"
@@ -2228,7 +2116,6 @@ mod tests {
         std::fs::write(work.join("skill-a/SKILL.md"), "content").unwrap();
         commit_all_unlocked(&work, "backup").unwrap();
         set_remote_unlocked(&work, remote.to_str().unwrap()).unwrap();
-        let tag = create_snapshot_tag_unlocked(&work).unwrap();
         push_unlocked(&work).unwrap();
 
         // Simulated restart: a fresh fetch + status read (what the app does
@@ -2240,10 +2127,38 @@ mod tests {
         assert!(!status.has_changes, "no pending changes after clean sync");
         assert_eq!(status.changed_skill_count, 0);
         assert_eq!((status.ahead, status.behind), (0, 0));
-        assert_eq!(status.current_snapshot_tag.as_deref(), Some(tag.as_str()));
     }
 
     // ── restore safety point ──
+
+    #[test]
+    fn a_reftable_library_is_refused_with_a_migration_hint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = Command::new("git")
+            .args(["init", "--ref-format=reftable"])
+            .arg(tmp.path())
+            .output()
+            .unwrap();
+        if !out.status.success() {
+            eprintln!("skipping: this git cannot create reftable repositories");
+            return;
+        }
+        let err = ensure_repo(tmp.path()).unwrap_err().to_string();
+        assert!(err.contains("refs migrate --ref-format=files"), "{err}");
+        assert!(ensure_no_interrupted_git_operation(tmp.path()).is_err());
+    }
+
+    #[test]
+    #[ignore = "mutates GIT_DEFAULT_REF_FORMAT; run alone"]
+    fn init_creates_a_files_repo_even_when_git_defaults_to_reftable() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("GIT_DEFAULT_REF_FORMAT", "reftable");
+        let result = init_repo_unlocked(tmp.path(), "test-device");
+        std::env::remove_var("GIT_DEFAULT_REF_FORMAT");
+        result.unwrap();
+        assert!(!tmp.path().join(".git/reftable").exists());
+        ensure_repo(tmp.path()).unwrap();
+    }
 
     #[test]
     fn restore_creates_safety_point_capturing_dirty_tree() {
@@ -2270,7 +2185,7 @@ mod tests {
         std::fs::write(dir.join("skill-a/SKILL.md"), "v1").unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-m", "v1"]);
-        let old_tag = create_snapshot_tag_unlocked(dir).unwrap();
+        let v1 = run_git(dir, &["rev-parse", "HEAD"]).unwrap();
 
         std::fs::write(dir.join("skill-a/SKILL.md"), "v2").unwrap();
         git(&["add", "-A"]);
@@ -2278,67 +2193,48 @@ mod tests {
         // Uncommitted edit on top — must survive inside the safety point.
         std::fs::write(dir.join("skill-a/SKILL.md"), "v3-dirty").unwrap();
 
-        let safety_tag = restore_snapshot_version_unlocked(dir, &old_tag).unwrap();
+        // An abbreviated id from the history works too.
+        restore_snapshot_version_unlocked(dir, &v1[..8]).unwrap();
 
         // Working tree is back at v1.
         assert_eq!(
             std::fs::read_to_string(dir.join("skill-a/SKILL.md")).unwrap(),
             "v1"
         );
-        // The safety point is a persistent user-visible snapshot of the
-        // pre-restore state, including the dirty edit.
-        assert!(safety_tag.starts_with("sm-v-"));
-        let captured = run_git(dir, &["show", &format!("{safety_tag}:skill-a/SKILL.md")]).unwrap();
+        // The pre-restore state, dirty edit included, is the commit before
+        // the restore: in the Sync history for one-click undo, with no tag.
+        let history = sync_history(dir, None).unwrap();
+        assert!(history[0]
+            .message
+            .starts_with("restore: switch skills library to "));
+        assert_eq!(history[1].message, "backup before restore");
+        let captured = run_git(
+            dir,
+            &["show", &format!("{}:skill-a/SKILL.md", history[1].commit)],
+        )
+        .unwrap();
         assert_eq!(captured, "v3-dirty");
-        // And it shows up in the snapshot history for one-click undo.
-        let versions = list_snapshot_versions(dir, None).unwrap();
-        assert!(versions.iter().any(|v| v.tag == safety_tag));
-    }
-
-    // ── ensure_clean_clone_target ──
-    // Tested directly (without RepoLock) so cases run in parallel without
-    // serializing on the process-wide clone lock.
-
-    #[test]
-    fn ensure_clean_clone_target_allows_nonexistent_path() {
-        let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("not-yet");
-        ensure_clean_clone_target(&target).unwrap();
+        assert_eq!(run_git(dir, &["tag", "--list", "sm-v-*"]).unwrap(), "");
     }
 
     #[test]
-    fn ensure_clean_clone_target_allows_empty_directory() {
+    fn restore_refuses_points_outside_the_library_history() {
         let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("empty");
-        std::fs::create_dir_all(&target).unwrap();
-        ensure_clean_clone_target(&target).unwrap();
-    }
+        let dir = tmp.path();
+        init_repo_unlocked(dir, "Device A").unwrap();
+        run_git_checked(dir, &["checkout", "-b", "side"]).unwrap();
+        std::fs::write(dir.join("side.md"), "x").unwrap();
+        commit_all_unlocked(dir, "side").unwrap();
+        let side = run_git(dir, &["rev-parse", "HEAD"]).unwrap();
+        run_git_checked(dir, &["checkout", "main"]).unwrap();
 
-    #[test]
-    fn ensure_clean_clone_target_allows_existing_git_repo() {
-        let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("existing-repo");
-        std::fs::create_dir_all(target.join(".git")).unwrap();
-        std::fs::write(target.join("README"), b"x").unwrap();
-        // Existing .git is delegated to clone_into_unlocked's own rejection.
-        ensure_clean_clone_target(&target).unwrap();
-    }
-
-    #[test]
-    fn ensure_clean_clone_target_refuses_non_empty_non_git() {
-        let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("populated");
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(target.join("user-file.txt"), b"important").unwrap();
-
-        let err = ensure_clean_clone_target(&target).unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("non-empty") && msg.contains("not a git repo"),
-            "unexpected message: {msg}"
-        );
-        // Crucial: the user file must still be there.
-        assert!(target.join("user-file.txt").exists());
+        for point in [side.as_str(), "HEAD~1", "main", "sm-v-missing", "deadbeef"] {
+            assert!(
+                restore_snapshot_version_unlocked(dir, point).is_err(),
+                "{point} must be refused"
+            );
+        }
+        assert!(!dir.join("side.md").exists());
     }
 
     // ── first push to an empty remote (the no_upstream scenario) ──
@@ -2599,18 +2495,76 @@ mod tests {
         // And a follow-up sync is no longer blocked by an interrupted operation.
         ensure_no_interrupted_git_operation(&b).unwrap();
     }
+    // ── is_network_command ──
 
     #[test]
-    fn ensure_clean_clone_target_refuses_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("a-file");
-        std::fs::write(&target, b"x").unwrap();
+    fn network_classifier_covers_remote_subcommands() {
+        for args in [
+            &["fetch", "origin", "main"][..],
+            &["push"][..],
+            &["pull"][..],
+            &["ls-remote", "--heads", "origin"][..],
+            &["clone", "url", "dst"][..],
+        ] {
+            assert!(
+                is_network_command(args),
+                "{args:?} must take the killable path"
+            );
+        }
+    }
 
-        let err = ensure_clean_clone_target(&target).unwrap_err();
-        let msg = format!("{err:#}");
+    #[test]
+    fn network_classifier_leaves_local_commands_alone() {
+        for args in [
+            &["status", "--porcelain"][..],
+            &["rev-parse", "HEAD"][..],
+            &["commit", "-m", "x"][..],
+            &["--version"][..],
+            &[][..],
+        ] {
+            assert!(
+                !is_network_command(args),
+                "{args:?} must keep plain output()"
+            );
+        }
+    }
+
+    /// A stalled remote must fail via the runner's own deadline, in seconds
+    /// — not via git's HTTP low-speed abort (~60s). A loopback listener that
+    /// accepts and never answers stalls the connection deterministically on
+    /// every OS — unlike TEST-NET-1, where Windows fails fast with "Could
+    /// not connect" and never reaches the kill path. No assertion on error
+    /// text: any failure within the bound proves the wait is bounded.
+    ///
+    /// The short `timeout` is the point: with low-speed abort at ~60s, only
+    /// the killable runner can fail a 5s wait, so a fast failure proves the
+    /// deadline path is reached (reviewer point 2). Production calls go
+    /// through `run_git_env_killable` with `NETWORK_TIMEOUT` (300s).
+    #[test]
+    fn network_command_against_a_stalled_remote_is_bounded() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // A listening socket completes the handshake without accepting or
+        // responding. Dropping it at test end releases the connection.
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("http://127.0.0.1:{port}/black-hole.git");
+        let timeout = std::time::Duration::from_secs(5);
+        let start = std::time::Instant::now();
+        let _ = run_git_env_killable(
+            dir.path(),
+            &["ls-remote", &url],
+            &[("NO_PROXY".to_string(), "127.0.0.1".to_string())],
+            timeout,
+        )
+        .expect_err("a stalled remote must fail");
+        let elapsed = start.elapsed();
         assert!(
-            msg.contains("file, not a directory"),
-            "unexpected message: {msg}"
+            elapsed >= timeout,
+            "must have waited out the deadline, not failed fast: {elapsed:?}"
+        );
+        assert!(
+            elapsed < timeout + std::time::Duration::from_secs(30),
+            "killable wait overran: {elapsed:?}"
         );
     }
 }

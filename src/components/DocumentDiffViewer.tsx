@@ -1,4 +1,7 @@
 import { useMemo } from "react";
+import { useTranslation } from "react-i18next";
+
+import { diffExceedsBudget } from "../lib/diffBudget";
 import { cn } from "../utils";
 
 interface DocumentDiffViewerProps {
@@ -8,9 +11,21 @@ interface DocumentDiffViewerProps {
 }
 
 type DiffRow =
-  | { type: "context"; leftNumber: number; rightNumber: number; leftContent: string; rightContent: string }
-  | { type: "removed"; leftNumber: number; rightNumber: null; leftContent: string; rightContent: "" }
-  | { type: "added"; leftNumber: null; rightNumber: number; leftContent: ""; rightContent: string };
+  | { type: "added"; leftNumber: null; rightNumber: number; leftContent: ""; rightContent: string }
+  | {
+      type: "context";
+      leftNumber: number;
+      rightNumber: number;
+      leftContent: string;
+      rightContent: string;
+    }
+  | {
+      type: "removed";
+      leftNumber: number;
+      rightNumber: null;
+      leftContent: string;
+      rightContent: "";
+    };
 
 interface DiffHunk {
   id: string;
@@ -108,10 +123,7 @@ function buildDiffRows(original: string, updated: string): DiffRow[] {
 }
 
 function buildHunks(rows: DiffRow[]): DiffHunk[] {
-  const changedIndexes = rows
-    .map((row, index) => ({ row, index }))
-    .filter(({ row }) => row.type !== "context")
-    .map(({ index }) => index);
+  const changedIndexes = rows.flatMap((row, index) => (row.type === "context" ? [] : [index]));
 
   if (changedIndexes.length === 0) return [];
 
@@ -122,6 +134,7 @@ function buildHunks(rows: DiffRow[]): DiffHunk[] {
   for (let i = 1; i < changedIndexes.length; i += 1) {
     const nextStart = Math.max(0, changedIndexes[i] - CONTEXT_LINES);
     const nextEnd = Math.min(rows.length - 1, changedIndexes[i] + CONTEXT_LINES);
+
     if (nextStart <= end + 1) {
       end = Math.max(end, nextEnd);
     } else {
@@ -132,13 +145,17 @@ function buildHunks(rows: DiffRow[]): DiffHunk[] {
   }
 
   hunks.push(createHunk(rows, start, end, hunks.length));
+
   return hunks;
 }
 
 function createHunk(rows: DiffRow[], start: number, end: number, index: number): DiffHunk {
   const hunkRows = rows.slice(start, end + 1);
   const leftNumbers = hunkRows.flatMap((row) => (row.leftNumber == null ? [] : [row.leftNumber]));
-  const rightNumbers = hunkRows.flatMap((row) => (row.rightNumber == null ? [] : [row.rightNumber]));
+
+  const rightNumbers = hunkRows.flatMap((row) =>
+    row.rightNumber == null ? [] : [row.rightNumber],
+  );
 
   return {
     id: `hunk-${index}-${start}-${end}`,
@@ -153,27 +170,26 @@ function createHunk(rows: DiffRow[], start: number, end: number, index: number):
 function cellTone(type: DiffRow["type"], side: "left" | "right") {
   if (type === "removed" && side === "left") {
     return {
-      lineNoClass: "text-red-900 dark:text-red-200",
-      lineNoStyle: { backgroundColor: "#ffd7d5" },
-      codeClass: "text-red-950 dark:text-red-50",
-      codeStyle: { backgroundColor: "#ffebe9", boxShadow: "inset 3px 0 0 #cf222e" },
+      lineNoClass: "bg-[#ffd7d5] text-red-900 dark:bg-[#3c1618] dark:text-red-200",
+      codeClass: "bg-[#ffebe9] text-red-950 dark:bg-[#2d1013] dark:text-red-50",
+      codeStyle: { boxShadow: "inset 3px 0 0 #cf222e" },
       markerClass: "text-red-700 dark:text-red-300",
     };
   }
+
   if (type === "added" && side === "right") {
     return {
-      lineNoClass: "text-emerald-900 dark:text-emerald-200",
-      lineNoStyle: { backgroundColor: "#aceebb" },
-      codeClass: "text-emerald-950 dark:text-emerald-50",
-      codeStyle: { backgroundColor: "#dafbe1", boxShadow: "inset 3px 0 0 #1a7f37" },
+      lineNoClass: "bg-[#aceebb] text-emerald-900 dark:bg-[#1b4721] dark:text-emerald-200",
+      codeClass: "bg-[#dafbe1] text-emerald-950 dark:bg-[#12261e] dark:text-emerald-50",
+      codeStyle: { boxShadow: "inset 3px 0 0 #1a7f37" },
       markerClass: "text-emerald-700 dark:text-emerald-300",
     };
   }
+
   return {
-    lineNoClass: "text-faint",
-    lineNoStyle: { backgroundColor: "var(--color-surface-hover)" },
-    codeClass: "text-secondary",
-    codeStyle: { backgroundColor: "var(--color-bg-secondary)" },
+    lineNoClass: "bg-surface-hover text-faint",
+    codeClass: "bg-bg-secondary text-secondary",
+    codeStyle: undefined,
     markerClass: "text-faint",
   };
 }
@@ -184,27 +200,37 @@ function DiffCell({
   type,
   side,
 }: {
-  number: number | null;
+  number: null | number;
   content: string;
   type: DiffRow["type"];
   side: "left" | "right";
 }) {
   const tone = cellTone(type, side);
-  const marker = side === "left" ? (type === "removed" ? "-" : " ") : (type === "added" ? "+" : " ");
+  const marker = side === "left" ? (type === "removed" ? "-" : " ") : type === "added" ? "+" : " ";
 
   return (
     <>
       <td
-        className={cn("w-14 select-none border-r border-border-subtle px-3 text-right font-mono text-[12px]", tone.lineNoClass)}
-        style={tone.lineNoStyle}
+        className={cn(
+          "w-14 select-none border-r border-border-subtle px-3 text-right font-mono text-[12px]",
+          tone.lineNoClass,
+        )}
       >
         {number ?? ""}
       </td>
       <td
-        className={cn("border-r border-border-subtle px-3 font-mono text-[12.5px] leading-6", tone.codeClass)}
+        className={cn(
+          "border-r border-border-subtle px-3 font-mono text-[12.5px] leading-6",
+          tone.codeClass,
+        )}
         style={tone.codeStyle}
       >
-        <span className={cn("mr-3 inline-block w-3 select-none text-center font-semibold", tone.markerClass)}>
+        <span
+          className={cn(
+            "mr-3 inline-block w-3 select-none text-center font-semibold",
+            tone.markerClass,
+          )}
+        >
           {marker}
         </span>
         <span className="whitespace-pre-wrap break-words">{content || " "}</span>
@@ -214,12 +240,30 @@ function DiffCell({
 }
 
 export function DocumentDiffViewer({ original, updated, className }: DocumentDiffViewerProps) {
-  const rows = useMemo(() => buildDiffRows(original, updated), [original, updated]);
-  const hunks = useMemo(() => buildHunks(rows), [rows]);
+  const { t } = useTranslation();
+
+  const rows = useMemo(
+    () => (diffExceedsBudget(original, updated) ? null : buildDiffRows(original, updated)),
+    [original, updated],
+  );
+
+  const hunks = useMemo(() => (rows ? buildHunks(rows) : []), [rows]);
+
+  if (!rows)
+    return (
+      <div className={cn("px-4 py-4 text-[12px] text-muted", className)}>
+        {t("common.diffTooLarge")}
+      </div>
+    );
 
   if (hunks.length === 0) {
     return (
-      <div className={cn("rounded-xl border border-border-subtle bg-bg-secondary px-4 py-6 text-center", className)}>
+      <div
+        className={cn(
+          "rounded-xl border border-border-subtle bg-bg-secondary px-4 py-6 text-center",
+          className,
+        )}
+      >
         <div className="text-[13px] font-medium text-secondary">No content changes</div>
       </div>
     );
@@ -228,12 +272,15 @@ export function DocumentDiffViewer({ original, updated, className }: DocumentDif
   return (
     <div className={cn("space-y-4", className)}>
       {hunks.map((hunk) => (
-        <div key={hunk.id} className="overflow-hidden rounded-xl border border-border-subtle bg-bg-secondary">
-          <div className="grid grid-cols-2 border-b border-border-subtle" style={{ backgroundColor: "#ddf4ff" }}>
-            <div className="border-r border-border-subtle px-3 py-2 font-mono text-[11px] text-sky-800">
+        <div
+          key={hunk.id}
+          className="overflow-hidden rounded-xl border border-border-subtle bg-bg-secondary"
+        >
+          <div className="grid grid-cols-2 border-b border-border-subtle bg-[#ddf4ff] dark:bg-[#0c2d40]">
+            <div className="border-r border-border-subtle px-3 py-2 font-mono text-[11px] text-sky-800 dark:text-sky-300">
               @@ -{hunk.leftStart},{hunk.leftCount}
             </div>
-            <div className="px-3 py-2 font-mono text-[11px] text-sky-800">
+            <div className="px-3 py-2 font-mono text-[11px] text-sky-800 dark:text-sky-300">
               @@ +{hunk.rightStart},{hunk.rightCount}
             </div>
           </div>
@@ -242,7 +289,10 @@ export function DocumentDiffViewer({ original, updated, className }: DocumentDif
             <table className="min-w-full border-collapse">
               <tbody>
                 {hunk.rows.map((row, index) => (
-                  <tr key={`${hunk.id}-${index}`} className="border-b border-border-subtle/80 last:border-b-0">
+                  <tr
+                    key={`${hunk.id}-${index}`}
+                    className="border-border-subtle/80 border-b last:border-b-0"
+                  >
                     <DiffCell
                       number={row.leftNumber}
                       content={row.leftContent}

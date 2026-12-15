@@ -4,12 +4,10 @@ on:
   push:
     branches: [main]
     paths:
-      - 'src-tauri/**'
-      - '.github/workflows/test.yml'
+      - "src-tauri/**"
+      - ".github/workflows/test.yml"
+  # Unfiltered so every required check reports on every PR.
   pull_request:
-    paths:
-      - 'src-tauri/**'
-      - '.github/workflows/test.yml'
 
 permissions:
   contents: read
@@ -32,20 +30,20 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
 
       - name: Cache Rust dependencies
-        uses: swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
 
       # cargo test needs no frontend build: tauri's generate_context only
       # reads the config, and beforeBuildCommand applies to `tauri build`.
       - name: Run tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       # vctip.exe (VC++ telemetry) lingers after cl.exe and locks files in
       # target/, which intermittently breaks the post-job cache save and
@@ -56,19 +54,13 @@ jobs:
         continue-on-error: true
         run: taskkill /f /im vctip.exe
 
-  # Linux is otherwise only compiled by the release workflow (tag push), so a
-  # Linux-only compile break — e.g. the keyring secret-service backend with
-  # its vendored libdbus build — would surface at release time. A clippy run
-  # here catches it on every push instead. Tests still run on macOS/Windows
-  # above; this job only needs to prove the Linux target compiles. It also
-  # runs the formatting gate, which is the same on every platform.
   linux-check:
     runs-on: ubuntu-22.04
     name: Rust check (Linux)
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
@@ -80,7 +72,7 @@ jobs:
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
       - name: Cache Rust dependencies
-        uses: swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
 
@@ -96,4 +88,7 @@ jobs:
       # Clippy compiles everything cargo check does, so it replaces that step.
       # --all-targets also lints tests and the CLI binary.
       - name: Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Linux tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml

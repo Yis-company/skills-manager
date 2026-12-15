@@ -15,6 +15,14 @@ pub struct SkillStore {
     secret_key: [u8; 32],
 }
 
+fn resource_state_exists(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'resource_state')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SkillRecord {
     pub id: String,
@@ -130,6 +138,175 @@ pub struct ScenarioSkillToolToggleRecord {
 }
 
 impl SkillStore {
+    /// Resource dry runs do not initialize, migrate or mutate an installation.
+    pub fn open_resource_read_only(db_path: &std::path::Path) -> Result<Self> {
+        let conn = if db_path.exists() {
+            Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
+        } else {
+            // A fresh installation can still validate against an empty host
+            // state without creating its database or data directory.
+            let conn = Connection::open_in_memory()?;
+            super::migrations::run_migrations(&conn)?;
+            conn.pragma_update(None, "query_only", true)?;
+            conn
+        };
+        let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version > super::migrations::LATEST_VERSION {
+            anyhow::bail!(
+                "Database schema is newer than this app supports; upgrade Agents Manager"
+            );
+        }
+        Ok(Self {
+            conn: Mutex::new(conn),
+            secret_key: [0; 32],
+        })
+    }
+    /// Host-local resource links, previews and recovery data. Portable resource
+    /// content belongs in the Git library, never in this table.
+    pub fn resource_state_get(&self, kind: &str, id: &str) -> Result<Option<serde_json::Value>> {
+        use rusqlite::OptionalExtension;
+        let conn = self.conn.lock().unwrap();
+        if !resource_state_exists(&conn)? {
+            return Ok(None);
+        }
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM resource_state WHERE kind = ?1 AND id = ?2",
+                params![kind, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        raw.map(|value| serde_json::from_str(&value).map_err(Into::into))
+            .transpose()
+    }
+
+    pub fn resource_state_list(&self, kind: &str) -> Result<Vec<serde_json::Value>> {
+        let conn = self.conn.lock().unwrap();
+        if !resource_state_exists(&conn)? {
+            return Ok(Vec::new());
+        }
+        let mut stmt =
+            conn.prepare("SELECT value FROM resource_state WHERE kind = ?1 ORDER BY id")?;
+        let rows = stmt.query_map([kind], |row| row.get::<_, String>(0))?;
+        rows.map(|raw| Ok(serde_json::from_str(&raw?)?)).collect()
+    }
+
+    /// Whether any document of `kind` exists.
+    pub fn resource_state_has_any(&self, kind: &str) -> Result<bool> {
+        use rusqlite::OptionalExtension;
+        let conn = self.conn.lock().unwrap();
+        if !resource_state_exists(&conn)? {
+            return Ok(false);
+        }
+        Ok(conn
+            .query_row(
+                "SELECT 1 FROM resource_state WHERE kind = ?1 LIMIT 1",
+                [kind],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Whether any document of `kind` has a top-level `status` in `statuses`.
+    pub fn resource_state_any_status(&self, kind: &str, statuses: &[&str]) -> Result<bool> {
+        use rusqlite::OptionalExtension;
+        let conn = self.conn.lock().unwrap();
+        if !resource_state_exists(&conn)? {
+            return Ok(false);
+        }
+        let statuses = serde_json::to_string(statuses)?;
+        Ok(conn
+            .query_row(
+                "SELECT 1 FROM resource_state WHERE kind = ?1
+                 AND json_extract(value, '$.status') IN (SELECT value FROM json_each(?2))
+                 LIMIT 1",
+                params![kind, statuses],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    pub fn resource_state_put(
+        &self,
+        kind: &str,
+        id: &str,
+        value: &serde_json::Value,
+    ) -> Result<()> {
+        let raw = serde_json::to_string(value)?;
+        if raw.len() > 16 * 1024 * 1024 {
+            anyhow::bail!("Resource operation exceeds the state size limit");
+        }
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO resource_state (kind, id, value) VALUES (?1, ?2, ?3)
+             ON CONFLICT(kind, id) DO UPDATE SET value = excluded.value",
+            params![kind, id, raw],
+        )?;
+        Ok(())
+    }
+
+    /// Compare-and-replace one local document, including empty tombstones. A stale
+    /// webview/process cannot erase a newer result or revive a dismissed summary.
+    pub fn resource_state_put_versioned(
+        &self,
+        kind: &str,
+        id: &str,
+        version: u64,
+        value: &serde_json::Value,
+    ) -> Result<bool> {
+        let raw = serde_json::to_string(value)?;
+        if raw.len() > 16 * 1024 * 1024 {
+            anyhow::bail!("Resource operation exceeds the state size limit");
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        use rusqlite::OptionalExtension;
+        let current: Option<u64> = tx.query_row(
+            "SELECT json_extract(value, '$.version') FROM resource_state WHERE kind = ?1 AND id = ?2",
+            params![kind, id], |row| row.get::<_, i64>(0).map(|v| v as u64),
+        ).optional()?;
+        if current.unwrap_or(0) != version {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO resource_state (kind, id, value) VALUES (?1, ?2, ?3)
+             ON CONFLICT(kind, id) DO UPDATE SET value = excluded.value",
+            params![kind, id, raw],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Delete at most `limit` documents of `kind` whose `settled_at` (epoch
+    /// milliseconds) is before `before`. A document without one is kept.
+    pub fn resource_state_delete_settled_before(
+        &self,
+        kind: &str,
+        before: i64,
+        limit: usize,
+    ) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        if !resource_state_exists(&conn)? {
+            return Ok(0);
+        }
+        Ok(conn.execute(
+            "DELETE FROM resource_state WHERE rowid IN (
+                 SELECT rowid FROM resource_state
+                 WHERE kind = ?1 AND json_extract(value, '$.settled_at') < ?2 LIMIT ?3
+             )",
+            params![kind, before, limit as i64],
+        )?)
+    }
+
+    pub fn resource_state_delete(&self, kind: &str, id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "DELETE FROM resource_state WHERE kind = ?1 AND id = ?2",
+            params![kind, id],
+        )?;
+        Ok(())
+    }
+
     pub fn new(db_path: &PathBuf) -> Result<Self> {
         let conn = Connection::open(db_path)?;
         // busy_timeout makes concurrent CLI + GUI writers wait briefly instead
@@ -253,6 +430,36 @@ impl SkillStore {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
+    /// Up to `limit` skills by ID, starting after `after`.
+    pub fn get_skills_after(&self, after: Option<&str>, limit: usize) -> Result<Vec<SkillRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, description, source_type, source_ref, source_ref_resolved, source_subpath,
+                    source_branch, source_revision, remote_revision, central_path, content_hash, enabled,
+                    created_at, updated_at, status, update_status, last_checked_at, last_check_error
+             FROM skills WHERE id > ?1 ORDER BY id LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![after.unwrap_or_default(), limit as i64],
+            map_skill_row,
+        )?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    /// The Skills with these IDs, in one query; an ID with none is left out.
+    pub fn get_skills_by_ids(&self, ids: &[&str]) -> Result<Vec<SkillRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, description, source_type, source_ref, source_ref_resolved, source_subpath,
+                    source_branch, source_revision, remote_revision, central_path, content_hash, enabled,
+                    created_at, updated_at, status, update_status, last_checked_at, last_check_error
+             FROM skills WHERE id IN (SELECT value FROM json_each(?1))",
+        )?;
+        let ids = serde_json::to_string(ids)?;
+        let rows = stmt.query_map(params![ids], map_skill_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn get_skill_by_id(&self, id: &str) -> Result<Option<SkillRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -316,6 +523,17 @@ impl SkillStore {
                 now,
                 id
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Record a newer revision for content that did not change. `updated_at` is
+    /// left alone: nothing in the library was touched.
+    pub fn update_skill_source_revision(&self, id: &str, source_revision: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE skills SET source_revision = ?1 WHERE id = ?2",
+            params![source_revision, id],
         )?;
         Ok(())
     }
@@ -531,6 +749,23 @@ impl SkillStore {
         conn.execute(
             "DELETE FROM skill_targets WHERE skill_id = ?1 AND tool = ?2",
             params![skill_id, tool],
+        )?;
+        Ok(())
+    }
+
+    /// Set a target's status, and its recorded source hash when given.
+    pub fn set_target_status(
+        &self,
+        skill_id: &str,
+        tool: &str,
+        status: &str,
+        source_hash: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE skill_targets SET status = ?3, source_hash = COALESCE(?4, source_hash)
+             WHERE skill_id = ?1 AND tool = ?2",
+            params![skill_id, tool, status, source_hash],
         )?;
         Ok(())
     }
@@ -1011,6 +1246,9 @@ impl SkillStore {
                 }
             }
         }
+        // Park names on ids first, so names moving between presets (a
+        // same-name pair renamed apart, SID-104) can't trip UNIQUE mid-loop.
+        tx.execute("UPDATE scenarios SET name = char(1) || id", [])?;
         let now = chrono::Utc::now().timestamp_millis();
         for scenario in scenarios {
             tx.execute(
@@ -1120,6 +1358,25 @@ impl SkillStore {
                 enabled: row.get(3)?,
                 updated_at: row.get(4)?,
             })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Agents a preset skill is explicitly turned off for. Every other agent
+    /// is on (SID-98).
+    pub fn get_disabled_tools_for_scenario_skill(
+        &self,
+        scenario_id: &str,
+        skill_id: &str,
+    ) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT tool
+             FROM scenario_skill_tools
+             WHERE scenario_id = ?1 AND skill_id = ?2 AND enabled = 0",
+        )?;
+        let rows = stmt.query_map(params![scenario_id, skill_id], |row| {
+            row.get::<_, String>(0)
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -1364,6 +1621,25 @@ impl SkillStore {
         Ok(())
     }
 
+    /// Update only the installed CLI path when the connection fields still
+    /// match the row used by the installer. Name edits are intentionally
+    /// ignored so a concurrent rename is preserved.
+    pub fn set_remote_host_cli_path_if_unchanged(
+        &self,
+        id: &str,
+        ssh_target: &str,
+        previous_cli_path: Option<&str>,
+        cli_path: &str,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE remote_hosts SET cli_path = ?4
+             WHERE id = ?1 AND ssh_target = ?2 AND cli_path IS ?3",
+            params![id, ssh_target, previous_cli_path, cli_path],
+        )?;
+        Ok(changed == 1)
+    }
+
     pub fn delete_remote_host(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM remote_hosts WHERE id = ?1", params![id])?;
@@ -1454,6 +1730,54 @@ impl SkillStore {
         Ok(affected)
     }
 
+    // ── Whole-database copies (pre-join copy, SID-100) ──
+
+    /// Write a consistent copy of the database to `path`.
+    pub fn backup_to(&self, path: &std::path::Path) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("VACUUM INTO ?1", params![path.to_string_lossy()])?;
+        Ok(())
+    }
+
+    /// Replace every table's rows with those of a copy made by `backup_to`.
+    /// Only a copy from the same schema version is accepted.
+    pub fn restore_from(&self, path: &std::path::Path) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        conn.execute(
+            "ATTACH DATABASE ?1 AS copy",
+            params![path.to_string_lossy()],
+        )?;
+        let restored = (|| -> Result<()> {
+            let copy: u32 = conn.query_row("PRAGMA copy.user_version", [], |r| r.get(0))?;
+            let ours: u32 = conn.query_row("PRAGMA main.user_version", [], |r| r.get(0))?;
+            if copy != ours {
+                anyhow::bail!(
+                    "the copy was made by another app version (database {copy}, this app {ours})"
+                );
+            }
+            let tables: Vec<String> = conn
+                .prepare(
+                    "SELECT name FROM copy.sqlite_master
+                     WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            conn.execute_batch("PRAGMA foreign_keys = OFF")?;
+            let tx = conn.transaction()?;
+            for table in &tables {
+                tx.execute(&format!("DELETE FROM main.\"{table}\""), [])?;
+                tx.execute(
+                    &format!("INSERT INTO main.\"{table}\" SELECT * FROM copy.\"{table}\""),
+                    [],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })();
+        let _ = conn.execute_batch("PRAGMA foreign_keys = ON; DETACH DATABASE copy");
+        restored
+    }
+
     // ── Audit log ──
 
     /// Append an audit entry. Best-effort: errors are swallowed so callers
@@ -1492,6 +1816,32 @@ impl SkillStore {
              )",
             params![AUDIT_MAX_ENTRIES],
         );
+    }
+
+    /// The most recent audit entries whose action starts with `prefix`,
+    /// newest first.
+    pub fn list_audit_with_prefix(&self, prefix: &str, limit: i64) -> Result<Vec<AuditEntry>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, ts, action, skill_id, skill_name, tool, success, detail
+             FROM audit_log WHERE substr(action, 1, length(?1)) = ?1
+             ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![prefix, limit], |row| {
+                Ok(AuditEntry {
+                    id: row.get(0)?,
+                    ts: row.get(1)?,
+                    action: row.get(2)?,
+                    skill_id: row.get(3)?,
+                    skill_name: row.get(4)?,
+                    tool: row.get(5)?,
+                    success: row.get::<_, i32>(6)? != 0,
+                    detail: row.get(7)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     /// Read the most recent audit entries (newest first). When `limit` is
@@ -1892,5 +2242,83 @@ mod project_agent_tests {
         store.delete_project("p1").unwrap();
         assert!(overrides_of("p1").is_empty());
         assert_eq!(overrides_of("p2").len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod resource_state_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn pruning_deletes_only_old_settled_documents_and_at_most_the_limit() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        for n in 0..3 {
+            let old = serde_json::json!({ "version": 2, "settled_at": 10 + n });
+            store
+                .resource_state_put("receipt", &format!("old-{n}"), &old)
+                .unwrap();
+        }
+        let planted = [
+            (
+                "new",
+                serde_json::json!({ "version": 2, "settled_at": 500 }),
+            ),
+            ("unsettled", serde_json::json!({ "version": 1 })),
+        ];
+        for (id, value) in &planted {
+            store.resource_state_put("receipt", id, value).unwrap();
+        }
+        store
+            .resource_state_put("other", "old", &serde_json::json!({ "settled_at": 1 }))
+            .unwrap();
+        let kept = |kind: &str| -> Vec<String> {
+            store
+                .resource_state_list(kind)
+                .unwrap()
+                .iter()
+                .map(|value| value.to_string())
+                .collect()
+        };
+
+        assert_eq!(
+            store
+                .resource_state_delete_settled_before("receipt", 100, 2)
+                .unwrap(),
+            2
+        );
+        assert_eq!(kept("receipt").len(), 3);
+        assert_eq!(
+            store
+                .resource_state_delete_settled_before("receipt", 100, 2)
+                .unwrap(),
+            1
+        );
+
+        let left = kept("receipt");
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(left.iter().any(|value| value.contains("500")), "{left:?}");
+        assert!(
+            left.iter().any(|value| !value.contains("settled_at")),
+            "{left:?}"
+        );
+        assert_eq!(kept("other").len(), 1);
+    }
+
+    #[test]
+    fn skills_are_looked_up_by_id_in_one_call() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        for id in ["a", "b", "c"] {
+            let skill = crate::core::test_support::sample_skill(id, id, &tmp.path().join(id));
+            store.insert_skill(&skill).unwrap();
+        }
+
+        let found = store.get_skills_by_ids(&["c", "a", "gone"]).unwrap();
+
+        let mut ids: Vec<&str> = found.iter().map(|skill| skill.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["a", "c"]);
     }
 }

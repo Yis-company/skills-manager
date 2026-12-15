@@ -12,7 +12,7 @@ use crate::core::project_scanner::VENDORED_SKILLS_DIR;
 use crate::core::project_skill_match::slugify_skill_dir_name;
 use crate::core::skill_store::{ProjectRecord, SkillStore};
 use crate::core::timing::should_log_first_or_slow;
-use crate::core::{error::AppError, host::HostCtx, project_scanner};
+use crate::core::{error::AppError, file_manager, host::HostCtx, project_scanner};
 
 fn ensure_distinct_linked_workspace_roots(
     skills_root: &Path,
@@ -36,17 +36,52 @@ fn ensure_distinct_linked_workspace_roots(
 static GET_PROJECTS_FIRST_CALL: AtomicBool = AtomicBool::new(true);
 
 #[tauri::command]
+pub async fn reveal_project_folder(
+    ctx: State<'_, HostCtx>,
+    project_id: String,
+) -> Result<(), AppError> {
+    let store = ctx.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let record = store
+            .get_project_by_id(&project_id)
+            .map_err(AppError::db)?
+            .ok_or_else(|| AppError::not_found("Workspace not found"))?;
+
+        let path = PathBuf::from(&record.path);
+        if !path.is_dir() {
+            return Err(AppError::invalid_input(format!(
+                "Folder does not exist: {}",
+                record.path
+            )));
+        }
+
+        // explorer.exe exits non-zero even when it succeeds, so the platform
+        // branch is judged by `exit_is_failure` rather than checked here.
+        let status = file_manager::reveal_item(&path).map_err(AppError::io)?;
+        if file_manager::exit_is_failure(status.success()) {
+            return Err(AppError::io(format!(
+                "File manager exited with status: {status}"
+            )));
+        }
+        Ok(())
+    })
+    .await?
+}
+
+#[tauri::command]
 pub async fn get_projects(ctx: State<'_, HostCtx>) -> Result<Vec<ProjectDto>, AppError> {
     let ctx = ctx.inner().clone();
     tauri::async_runtime::spawn_blocking(move || get_projects_core(&ctx)).await?
 }
 
 pub fn get_projects_core(ctx: &HostCtx) -> Result<Vec<ProjectDto>, AppError> {
-    let store = ctx.store.clone();
+    get_projects_internal(&ctx.store)
+}
+pub fn get_projects_internal(store: &SkillStore) -> Result<Vec<ProjectDto>, AppError> {
     let start = Instant::now();
     let records = store.get_all_projects().map_err(AppError::db)?;
     let all_managed = store.get_all_skills().map_err(AppError::db)?;
-    let configs = agent_skill_configs(&store);
+    let configs = agent_skill_configs(store);
     let count = records.len();
     let dtos: Vec<ProjectDto> = records
         .iter()
@@ -62,7 +97,7 @@ pub fn get_projects_core(ctx: &HostCtx) -> Result<Vec<ProjectDto>, AppError> {
 /// The mode a new project gets: the caller's choice, else the user's
 /// `default_project_deploy_mode` setting. An unset or unknown stored value
 /// means link, so the setting can never make adding a project fail.
-fn new_project_deploy_mode(
+pub(crate) fn new_project_deploy_mode(
     store: &SkillStore,
     requested: Option<String>,
 ) -> Result<String, AppError> {
@@ -89,53 +124,107 @@ pub async fn add_project(
     tauri::async_runtime::spawn_blocking(move || add_project_core(&ctx, path, deploy_mode)).await?
 }
 
+/// The folders registering a project at `project_path` creates: the skills
+/// folder for `deploy_mode` and its disabled folder.
+pub fn registration_dirs(project_path: &Path, deploy_mode: &str) -> Result<[PathBuf; 2], AppError> {
+    let relative_skills_dir = match deploy_mode {
+        "link" => ".claude/skills",
+        "copy" => VENDORED_SKILLS_DIR,
+        _ => return Err(AppError::invalid_input("Deploy mode must be link or copy")),
+    };
+    Ok([
+        project_path.join(relative_skills_dir),
+        project_path.join(format!("{relative_skills_dir}-disabled")),
+    ])
+}
+
 pub fn add_project_core(
     ctx: &HostCtx,
     path: String,
     deploy_mode: Option<String>,
 ) -> Result<ProjectDto, AppError> {
-    let store = ctx.store.clone();
-    let project_path = Path::new(&path);
-    if !project_path.is_dir() {
+    add_project_with_mode(&ctx.store, path, deploy_mode)
+}
+/// Validate a directory for registration and build its record without
+/// touching the disk or the database, so a dry run sees the same refusals as
+/// the real add.
+///
+/// The path is stored canonicalized and compared canonicalized: the `path`
+/// column is UNIQUE on the raw string, so `/a/b`, `/a/b/` and a symlink to it
+/// used to register as three projects, and a byte-identical repeat surfaced
+/// only as a database error.
+pub fn prepare_project_record(store: &SkillStore, path: &Path) -> Result<ProjectRecord, AppError> {
+    if !path.is_dir() {
         return Err(AppError::invalid_input("Directory does not exist"));
     }
-    let deploy_mode = new_project_deploy_mode(&store, deploy_mode)?;
-    let relative_skills_dir = match deploy_mode.as_str() {
-        "link" => ".claude/skills",
-        "copy" => VENDORED_SKILLS_DIR,
-        _ => return Err(AppError::invalid_input("Deploy mode must be link or copy")),
-    };
-    let skills_dir = project_path.join(relative_skills_dir);
-    let disabled_dir = project_path.join(format!("{relative_skills_dir}-disabled"));
+    let canonical = dunce::canonicalize(path)?;
+    let stored = stored_project_path(&canonical, &std::path::absolute(path)?);
+    let canonical_string = stored.to_string_lossy().to_string();
+    let existing = store.get_all_projects().map_err(AppError::db)?;
+    if let Some(project) = existing.iter().find(|project| {
+        project.path == canonical_string
+            || dunce::canonicalize(&project.path).is_ok_and(|p| p == canonical)
+    }) {
+        return Err(AppError::invalid_input(format!(
+            "Project '{}' is already registered at {} (id: {})",
+            project.name, project.path, project.id
+        )));
+    }
 
-    // Support initializing an empty project directory as a managed project.
-    std::fs::create_dir_all(&skills_dir)?;
-    std::fs::create_dir_all(&disabled_dir)?;
-
-    let name = project_path
+    let name = canonical
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "unknown".to_string());
-
     let now = chrono::Utc::now().timestamp_millis();
-    let record = ProjectRecord {
+    Ok(ProjectRecord {
         id: uuid::Uuid::new_v4().to_string(),
         name,
-        path: path.clone(),
+        path: canonical_string,
         workspace_type: "project".to_string(),
         linked_agent_key: None,
         linked_agent_name: None,
         disabled_path: None,
         sort_order: 0,
+        agent_keys: None,
+        deploy_mode: new_project_deploy_mode(store, None)?,
         created_at: now,
         updated_at: now,
-        agent_keys: None,
-        deploy_mode,
-    };
+    })
+}
 
+/// The path to store for a project. On Windows `canonicalize` returns a
+/// verbatim path (`\\?\C:\repo`), in which `/` is not a separator, so joining
+/// a project-relative directory such as `.agents/skills` onto it names
+/// nothing. `dunce::canonicalize` drops the prefix only where that keeps the
+/// same meaning (plain drive paths); it keeps `\\?\UNC\…` and names Windows
+/// would reinterpret (`repo.`, `CON`). For those, store the absolute form of
+/// what the caller gave, which is what was stored before canonicalization.
+fn stored_project_path(canonical: &Path, absolute_input: &Path) -> PathBuf {
+    if canonical.to_string_lossy().starts_with(r"\\?\") {
+        absolute_input.to_path_buf()
+    } else {
+        canonical.to_path_buf()
+    }
+}
+
+pub fn add_project_internal(store: &SkillStore, path: String) -> Result<ProjectDto, AppError> {
+    add_project_with_mode(store, path, None)
+}
+fn add_project_with_mode(
+    store: &SkillStore,
+    path: String,
+    deploy_mode: Option<String>,
+) -> Result<ProjectDto, AppError> {
+    let mut record = prepare_project_record(store, Path::new(&path))?;
+    if let Some(mode) = deploy_mode {
+        record.deploy_mode = mode;
+    }
+    for dir in registration_dirs(Path::new(&record.path), &record.deploy_mode)? {
+        std::fs::create_dir_all(dir)?;
+    }
     store.insert_project(&record).map_err(AppError::db)?;
     let all_managed = store.get_all_skills().map_err(AppError::db)?;
-    let configs = agent_skill_configs(&store);
+    let configs = agent_skill_configs(store);
     Ok(project_to_dto(&record, &all_managed, &configs))
 }
 
@@ -234,7 +323,9 @@ pub async fn remove_project(ctx: State<'_, HostCtx>, id: String) -> Result<(), A
 }
 
 pub fn remove_project_core(ctx: &HostCtx, id: String) -> Result<(), AppError> {
-    let store = ctx.store.clone();
+    remove_project_internal(&ctx.store, id)
+}
+pub fn remove_project_internal(store: &SkillStore, id: String) -> Result<(), AppError> {
     store.delete_project(&id).map_err(AppError::db)
 }
 
@@ -332,5 +423,117 @@ mod tests {
         fs::create_dir_all(&disabled).unwrap();
 
         ensure_distinct_linked_workspace_roots(&root, &disabled).unwrap();
+    }
+}
+#[cfg(test)]
+mod add_project_tests {
+    use super::add_project_internal;
+    use crate::core::skill_store::SkillStore;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn add_project_creates_skill_roots_and_stores_the_canonical_path() {
+        let tmp = tempdir().unwrap();
+        let project_dir = tmp.path().join("repo");
+        fs::create_dir(&project_dir).unwrap();
+        let store = SkillStore::new(&tmp.path().join("skills.db")).unwrap();
+
+        let dto = add_project_internal(&store, project_dir.to_string_lossy().to_string()).unwrap();
+
+        let canonical = dunce::canonicalize(&project_dir).unwrap();
+        assert_eq!(dto.path, canonical.to_string_lossy());
+        assert_eq!(dto.name, "repo");
+        assert!(project_dir.join(".claude/skills").is_dir());
+        assert!(project_dir.join(".claude/skills-disabled").is_dir());
+        assert_eq!(store.get_all_projects().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn add_project_rejects_a_missing_directory_without_side_effects() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("skills.db")).unwrap();
+        let missing = tmp.path().join("missing");
+
+        let err = add_project_internal(&store, missing.to_string_lossy().to_string()).unwrap_err();
+
+        assert!(err.to_string().contains("Directory does not exist"));
+        assert!(!missing.exists());
+        assert!(store.get_all_projects().unwrap().is_empty());
+    }
+
+    /// The stored path must not keep Windows' verbatim prefix: `/` in a
+    /// project-relative dir like `.agents/skills` is not a separator there.
+    /// dunce strips it from drive paths; it keeps UNC shares verbatim, so
+    /// those fall back to the caller's own absolute spelling.
+    #[test]
+    fn stored_project_paths_never_keep_a_verbatim_prefix_dunce_left() {
+        use super::stored_project_path as stored;
+        use std::path::Path;
+        assert_eq!(
+            stored(
+                Path::new(r"\\?\UNC\server\share\repo"),
+                Path::new(r"\\server\share\repo")
+            ),
+            Path::new(r"\\server\share\repo")
+        );
+        assert_eq!(
+            stored(Path::new("/private/tmp/repo"), Path::new("/tmp/repo")),
+            Path::new("/private/tmp/repo"),
+            "an ordinary canonical path is stored canonical"
+        );
+    }
+
+    /// dunce's own rules, which only exist on Windows: a drive path loses the
+    /// prefix; a name Windows would reinterpret keeps it.
+    #[cfg(windows)]
+    #[test]
+    fn dunce_simplifies_only_what_keeps_its_meaning() {
+        use std::path::Path;
+        assert_eq!(
+            dunce::simplified(Path::new(r"\\?\C:\Users\me\repo")),
+            Path::new(r"C:\Users\me\repo")
+        );
+        assert_eq!(
+            dunce::simplified(Path::new(r"\\?\C:\repo.")),
+            Path::new(r"\\?\C:\repo.")
+        );
+        assert_eq!(
+            dunce::simplified(Path::new(r"\\?\C:\CON\x")),
+            Path::new(r"\\?\C:\CON\x")
+        );
+        assert_eq!(
+            dunce::simplified(Path::new(r"\\?\UNC\server\share\repo")),
+            Path::new(r"\\?\UNC\server\share\repo")
+        );
+    }
+
+    /// `/a/b`, `/a/b/` and `/a/x/../b` are one project. The raw-string UNIQUE
+    /// column let the spellings through as separate rows.
+    #[test]
+    fn add_project_rejects_another_spelling_of_a_registered_path() {
+        let tmp = tempdir().unwrap();
+        let project_dir = tmp.path().join("repo");
+        fs::create_dir(&project_dir).unwrap();
+        let store = SkillStore::new(&tmp.path().join("skills.db")).unwrap();
+        let first =
+            add_project_internal(&store, project_dir.to_string_lossy().to_string()).unwrap();
+
+        for spelling in [
+            format!("{}/", project_dir.to_string_lossy()),
+            project_dir
+                .join("..")
+                .join("repo")
+                .to_string_lossy()
+                .to_string(),
+        ] {
+            let err = add_project_internal(&store, spelling.clone()).unwrap_err();
+            assert!(
+                err.to_string().contains("already registered"),
+                "{spelling}: {err}"
+            );
+            assert!(err.to_string().contains(&first.id), "{spelling}: {err}");
+        }
+        assert_eq!(store.get_all_projects().unwrap().len(), 1);
     }
 }

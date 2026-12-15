@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::{
+    central_repo, content_hash,
     error::{AppError, TargetConflictDetail},
     skill_store::{ScenarioRecord, SkillStore, SkillTargetRecord},
     sync_engine, tool_adapters, tool_service,
@@ -46,26 +47,22 @@ pub fn ensure_scenario_exists(store: &SkillStore, scenario_id: &str) -> Result<(
     Ok(())
 }
 
+/// The agents a preset skill goes on: every enabled, installed agent except
+/// those the user turned off for it. A missing toggle means on, and nothing
+/// writes default toggles (SID-98).
 pub fn enabled_installed_adapters_for_scenario_skill(
     store: &SkillStore,
     scenario_id: &str,
     skill_id: &str,
 ) -> Result<Vec<tool_adapters::ToolAdapter>, AppError> {
-    let adapters = tool_adapters::enabled_installed_adapters(store);
-    let adapter_keys: Vec<String> = adapters.iter().map(|a| a.key.clone()).collect();
-
-    store
-        .ensure_scenario_skill_tool_defaults(scenario_id, skill_id, &adapter_keys)
-        .map_err(AppError::db)?;
-
-    let enabled = store
-        .get_enabled_tools_for_scenario_skill(scenario_id, skill_id)
-        .map_err(AppError::db)?;
-    let enabled_set: HashSet<String> = enabled.into_iter().collect();
-
-    Ok(adapters
+    let off: HashSet<String> = store
+        .get_disabled_tools_for_scenario_skill(scenario_id, skill_id)
+        .map_err(AppError::db)?
         .into_iter()
-        .filter(|adapter| enabled_set.contains(&adapter.key))
+        .collect();
+    Ok(tool_adapters::enabled_installed_adapters(store)
+        .into_iter()
+        .filter(|adapter| !off.contains(&adapter.key))
         .collect())
 }
 
@@ -77,6 +74,7 @@ pub fn collect_scenario_sync_targets(
         .get_skills_for_scenario(scenario_id)
         .map_err(AppError::db)?;
     let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
+    let existing_targets = store.get_all_targets().map_err(AppError::db)?;
     let mut targets = Vec::new();
 
     for skill in &skills {
@@ -85,7 +83,7 @@ pub fn collect_scenario_sync_targets(
         let adapters =
             enabled_installed_adapters_for_scenario_skill(store, scenario_id, &skill.id)?;
         for adapter in &adapters {
-            let target = adapter.skills_dir().join(&target_name);
+            let target = deployment_target(adapter, &target_name, &skill.id, &existing_targets);
             let mode = sync_engine::sync_mode_for_tool(&adapter.key, configured_mode.as_deref());
             targets.push(ScenarioSyncTarget {
                 skill_id: skill.id.clone(),
@@ -100,6 +98,30 @@ pub fn collect_scenario_sync_targets(
     }
 
     Ok(targets)
+}
+
+fn deployment_target(
+    adapter: &tool_adapters::ToolAdapter,
+    target_name: &str,
+    skill_id: &str,
+    existing_targets: &[SkillTargetRecord],
+) -> PathBuf {
+    let root = adapter.skills_dir();
+    existing_targets
+        .iter()
+        .find(|target| target.skill_id == skill_id && target.tool == adapter.key)
+        .map(|target| PathBuf::from(&target.target_path))
+        .filter(|path| is_skill_path_within_root(path, &root))
+        .unwrap_or_else(|| root.join(target_name))
+}
+
+fn is_skill_path_within_root(path: &Path, root: &Path) -> bool {
+    path.strip_prefix(root).is_ok_and(|relative| {
+        !relative.as_os_str().is_empty()
+            && relative
+                .components()
+                .all(|component| matches!(component, std::path::Component::Normal(_)))
+    })
 }
 
 pub fn preview_scenario_sync(
@@ -147,6 +169,97 @@ fn skip_check_mode(
     }
 }
 
+/// Whether a target recorded in `recorded_mode` already is what a deployment
+/// in `desired` mode would leave behind, so a resync has no reason to rewrite
+/// it for its mode alone. Same rule as the skip path ([`skip_check_mode`]): a
+/// recorded link no longer satisfies `Copy`, a recorded copy still satisfies
+/// `Symlink` (the Windows fallback, #153).
+pub fn recorded_mode_satisfies(recorded_mode: &str, desired: sync_engine::SyncMode) -> bool {
+    skip_check_mode(recorded_mode, desired).is_some()
+}
+
+/// The `(skill_id, tool)` pairs whose recorded target the `sync_mode` setting
+/// no longer allows (#654), limited to tools a batch deployment would write
+/// to: enabled, known and installed.
+fn targets_off_sync_mode(store: &SkillStore) -> Result<Vec<(String, String)>, AppError> {
+    let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
+    let disabled = tool_service::get_disabled_tools(store);
+    let mut pairs: Vec<(String, String)> = store
+        .get_all_targets()
+        .map_err(AppError::db)?
+        .into_iter()
+        .filter(|target| target.status == "ok")
+        .filter(|target| {
+            !recorded_mode_satisfies(
+                &target.mode,
+                sync_engine::sync_mode_for_tool(&target.tool, configured_mode.as_deref()),
+            )
+        })
+        .filter(|target| !disabled.contains(&target.tool))
+        .filter(|target| {
+            tool_adapters::find_adapter_with_store(store, &target.tool)
+                .is_some_and(|adapter| adapter.is_installed())
+        })
+        .map(|target| (target.skill_id, target.tool))
+        .collect();
+    pairs.sort();
+    pairs.dedup();
+    Ok(pairs)
+}
+
+/// Rewrite every recorded deployment that the current `sync_mode` setting no
+/// longer allows, after the user changed that setting (#654). Without this,
+/// switching from Symlink to Copy left every existing link in place until
+/// something else happened to resync that pair.
+///
+/// Each skill goes through the batch deployment with only its stale tools, so
+/// the ownership checks and the shared-directory handling are the batch's own
+/// and no pair that was not deployed gets deployed. Returns how many pairs
+/// were converted; any pair still on the old mode afterwards is an error, not
+/// a silent success.
+pub fn resync_targets_to_sync_mode(store: &SkillStore) -> Result<usize, AppError> {
+    let stale = targets_off_sync_mode(store)?;
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    let mut tools_by_skill: Vec<(String, Vec<String>)> = Vec::new();
+    for (skill_id, tool) in &stale {
+        match tools_by_skill.last_mut() {
+            Some((last, tools)) if last.as_str() == skill_id.as_str() => tools.push(tool.clone()),
+            _ => tools_by_skill.push((skill_id.clone(), vec![tool.clone()])),
+        }
+    }
+    let mut first_error: Option<AppError> = None;
+    for (skill_id, tools) in &tools_by_skill {
+        if let Err(e) = apply_add(
+            store,
+            &skills_to_add(store, std::slice::from_ref(skill_id)),
+            tools,
+            false,
+        ) {
+            log::warn!("sync mode resync: skill {skill_id} was not converted: {e}");
+            first_error.get_or_insert(e);
+        }
+    }
+    if let Some(e) = first_error {
+        return Err(e);
+    }
+    let remaining = targets_off_sync_mode(store)?;
+    if !remaining.is_empty() {
+        return Err(AppError::io(format!(
+            "Converted {} of {} deployment(s) to the new sync mode; still on the old mode: {}",
+            stale.len().saturating_sub(remaining.len()),
+            stale.len(),
+            remaining
+                .iter()
+                .map(|(skill_id, tool)| format!("{skill_id}@{tool}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    Ok(stale.len())
+}
+
 /// Remove a recorded deployment, keeping (and reporting) anything that no
 /// longer matches the record. Every row-driven removal in this module goes
 /// through here so none of them can fall back to "delete whatever is there".
@@ -169,6 +282,168 @@ fn remove_recorded_or_warn(path: &Path, recorded_mode: &str) -> bool {
     }
 }
 
+/// Target statuses of a copy edited in its agent folder (SID-99). It is
+/// never overwritten or removed automatically, not even by a switch; the
+/// user picks "Use Sync version" or "Keep my edit". `edited`: Sync changed
+/// the skill. `edited_left`: the skill left this agent.
+pub const STATUS_EDITED: &str = "edited";
+pub const STATUS_EDITED_LEFT: &str = "edited_left";
+
+/// Whether a recorded copy was edited in its agent folder after its deploy.
+/// Links edit the library itself, so they never count.
+pub fn edited_here(target: &SkillTargetRecord) -> bool {
+    target.mode == "copy"
+        && std::fs::symlink_metadata(&target.target_path).is_ok_and(|meta| meta.is_dir())
+        && target.synced_at.is_some_and(|deployed_at| {
+            sync_engine::copy_edited_since(Path::new(&target.target_path), deployed_at)
+        })
+}
+
+/// Flag an edited copy with `status` instead of replacing, moving or
+/// removing it. Returns whether the copy was edited (and so left alone).
+pub(crate) fn keep_if_edited(store: &SkillStore, target: &SkillTargetRecord, status: &str) -> bool {
+    if !edited_here(target) {
+        return false;
+    }
+    log::info!("Keeping {}: edited here", target.target_path);
+    if let Err(e) = store.set_target_status(&target.skill_id, &target.tool, status, None) {
+        log::warn!(
+            "Failed to flag edited copy of skill {} for {}: {e}",
+            target.skill_id,
+            target.tool
+        );
+    }
+    true
+}
+
+/// Clean up a deployment at a path its tool no longer reads: the adapter
+/// moved, or the tool's skills directory was changed. [`deployment_target`]
+/// keeps any recorded path inside the tool's root, so a recorded path that
+/// differs from the desired one lies outside it.
+///
+/// Links are removed as usual. A copy-mode directory may hold edits made
+/// there that exist nowhere else (#593), and a matching content hash is no
+/// proof it is unedited: the hash skips `.gitignore` and caches. It cannot
+/// stay where it is either. Another agent may read that directory too, and
+/// moving the tool back would find it in the way. So it is moved into the
+/// library's `kept-copies/<tool>/`. Callers drop the record either way.
+pub(crate) fn release_abandoned_target(path: &Path, recorded_mode: &str, tool: &str) {
+    if recorded_mode != "copy" {
+        remove_recorded_or_warn(path, recorded_mode);
+        return;
+    }
+    // Only what still looks like our copy is ours to move.
+    match sync_engine::matches_recorded_deployment(path, recorded_mode) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            log::warn!("Keeping {}: cannot inspect it ({e})", path.display());
+            return;
+        }
+    }
+    match move_into_kept_copies(path, tool) {
+        Ok(kept) => log::warn!(
+            "Moved {} to {}: {tool} no longer reads that path, and the copy may hold edits",
+            path.display(),
+            kept.display()
+        ),
+        Err(e) => log::warn!(
+            "Keeping {} in place: could not move it into the library ({e})",
+            path.display()
+        ),
+    }
+}
+
+/// A rename only, so nothing is copied half-way; across volumes it fails and
+/// the caller keeps the copy where it is.
+fn move_into_kept_copies(path: &Path, tool: &str) -> std::io::Result<PathBuf> {
+    let root = central_repo::base_dir()
+        .join("kept-copies")
+        .join(single_dir_name(tool));
+    std::fs::create_dir_all(&root)?;
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "skill".to_string());
+    let mut kept = root.join(&name);
+    let mut n = 2;
+    // `symlink_metadata`, not `exists`: a dangling link still takes the name.
+    while std::fs::symlink_metadata(&kept).is_ok() {
+        kept = root.join(format!("{name}-{n}"));
+        n += 1;
+    }
+    std::fs::rename(path, &kept)?;
+    Ok(kept)
+}
+
+/// A tool key as one directory name. Custom keys reach here unchecked from
+/// the CLI, so a key like `../skills` must not lead outside `kept-copies/`.
+fn single_dir_name(key: &str) -> String {
+    let name: String = key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.is_empty() {
+        "tool".to_string()
+    } else {
+        name
+    }
+}
+
+/// Whether the deployment recorded at exactly this path is still current, so a
+/// resync can leave it alone: a link to the source, or a real directory copied
+/// from the library's current content hash (#153).
+///
+/// [`sync_engine::sync_skill`] rewrites a recorded copy wholesale. Only the
+/// startup and preset sync asked this first, so every other resync (a preset
+/// applied from the PresetBar, a batch deploy, the sync after an install, an
+/// update that changed no content) deleted whatever had been written into the
+/// agent's copy although the library had not changed. Skipping never deletes
+/// anything, so every resync can ask.
+///
+/// Only the calling tool's own row counts. Rows of other tools sharing the
+/// directory are history of their own deployments, and the removal paths rely
+/// on their disagreeing to keep a directory whose owner is unclear. A copy
+/// replaced by a file or a foreign link is not current, so `sync_skill` still
+/// gets to refuse whatever replaced it.
+pub(crate) fn recorded_target_is_current(
+    record: Option<&SkillTargetRecord>,
+    source: &Path,
+    target: &Path,
+    desired: sync_engine::SyncMode,
+    library_hash: Option<&str>,
+) -> bool {
+    let Some(record) = record.filter(|record| record.status == "ok") else {
+        return false;
+    };
+    let Some(check_mode) = skip_check_mode(&record.mode, desired) else {
+        return false;
+    };
+    // A link to the source serves the library's content too; anything else
+    // in place of the copy goes to `sync_skill`, which refuses it.
+    if matches!(check_mode, sync_engine::SyncMode::Copy)
+        && !matches!(
+            sync_engine::classify_target(target, Some(source)),
+            Ok(sync_engine::TargetState::RealDir | sync_engine::TargetState::LinkToSource)
+        )
+    {
+        return false;
+    }
+    sync_engine::is_target_current(
+        source,
+        target,
+        check_mode,
+        record.source_hash.as_deref(),
+        library_hash,
+    )
+}
+
 /// A key identifying the *directory entry* a target path names, used to spot
 /// two rows that claim one object under different spellings.
 ///
@@ -180,9 +455,13 @@ fn remove_recorded_or_warn(path: &Path, recorded_mode: &str) -> bool {
 ///
 /// Known gap: on a case-insensitive filesystem two spellings of the final
 /// component still key differently. That is the same lexical assumption the
-/// rest of this module makes about `target_path`, and erring here only costs a
-/// refusal, never a deletion.
-fn ownership_key(path: &Path, memo: &mut HashMap<PathBuf, PathBuf>) -> PathBuf {
+/// rest of this module makes about `target_path`. It is not harmless
+/// everywhere: in the batch deploy, a contradicting row spelled with a
+/// different case is not pooled, so the remaining rows can authorize a
+/// replacement the contradiction should have blocked (pre-existing, H review
+/// item 5). Outside the batch, rows of other agents only ever adopt, so there
+/// the gap costs a refusal or an extra row, never a deletion.
+pub(crate) fn ownership_key(path: &Path, memo: &mut HashMap<PathBuf, PathBuf>) -> PathBuf {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return path.to_path_buf();
     };
@@ -199,6 +478,201 @@ fn ownership_key(path: &Path, memo: &mut HashMap<PathBuf, PathBuf>) -> PathBuf {
         }
     };
     canonical_parent.join(name)
+}
+
+/// What our records say we put at each target path, pooled across every row
+/// that names it — the one ownership judgment every deploy path asks.
+///
+/// Ownership belongs to the path, not to the `(skill, tool)` pair. When several
+/// agents share a skills directory, a row for any of them is evidence about the
+/// object there; otherwise the agent without its own row refuses a directory we
+/// demonstrably wrote for its neighbour (#363 review, cluster 37 A5). The
+/// evidence is narrow on purpose:
+///
+/// - Every row naming the object must agree on the mode. Contradictory rows
+///   mean we do not know what we put there, so they vouch for nothing —
+///   taking whichever came first would let a stale `copy` row authorize
+///   deleting a real directory that replaced our link.
+/// - Every row naming the object must belong to the skill being deployed. A
+///   row of another skill on the same path is that skill's deployment, not
+///   evidence for this one.
+///
+/// Rows are pooled from the whole table, not just the pairs being deployed:
+/// `skill_targets` is unique on `(skill_id, tool)`, not on `target_path`, so a
+/// row nobody selected can still be a claim on the same object. They are keyed
+/// by directory entry rather than by path string, so a row spelled differently
+/// (symlinked ancestor, `..`) still counts as evidence about the same object.
+struct PathEvidence {
+    memo: HashMap<PathBuf, PathBuf>,
+    /// `(skill_id, tool, mode)` of every row, by the directory entry it names.
+    rows: HashMap<PathBuf, Vec<(String, String, String)>>,
+    /// What this run itself wrote, as `(skill_id, mode)`. It outranks the
+    /// rows: they describe the previous deployment, this describes what is on
+    /// disk right now, and preferring them would make the second agent on a
+    /// shared path refuse the directory the first one just created after a
+    /// mode change.
+    written: HashMap<PathBuf, (String, String)>,
+}
+
+/// What [`PathEvidence`] says about one target, for one `(skill, tool)` pair.
+#[derive(Debug, PartialEq, Eq)]
+enum Evidence {
+    /// This agent's own row for this skill, or this run's own write: may
+    /// replace what it recorded.
+    Own(String),
+    /// Only other agents' rows for this skill. Outside a user-initiated batch
+    /// these may adopt an identical copy, never replace one: the other agent's
+    /// own skip check is what preserves edits made in its copy, and borrowing
+    /// its row to rewrite the directory would undo that (H review, item 1).
+    Borrowed(String),
+    /// Nothing vouches for the object.
+    Unvouched,
+}
+
+impl Evidence {
+    /// Both tiers, for the batch deploy: the user selected these pairs and
+    /// confirmed the batch, so any agreeing row authorizes replacement.
+    fn any_mode(&self) -> Option<&str> {
+        match self {
+            Evidence::Own(mode) | Evidence::Borrowed(mode) => Some(mode),
+            Evidence::Unvouched => None,
+        }
+    }
+}
+
+impl PathEvidence {
+    fn new(rows: &[SkillTargetRecord]) -> Self {
+        let mut memo = HashMap::new();
+        let mut by_key: HashMap<PathBuf, Vec<(String, String, String)>> = HashMap::new();
+        for row in rows {
+            let key = ownership_key(Path::new(&row.target_path), &mut memo);
+            by_key.entry(key).or_default().push((
+                row.skill_id.clone(),
+                row.tool.clone(),
+                row.mode.clone(),
+            ));
+        }
+        Self {
+            memo,
+            rows: by_key,
+            written: HashMap::new(),
+        }
+    }
+
+    fn judge(&mut self, skill_id: &str, tool: &str, target: &Path) -> Evidence {
+        let key = ownership_key(target, &mut self.memo);
+        if let Some((writer, mode)) = self.written.get(&key) {
+            return if writer == skill_id {
+                Evidence::Own(mode.clone())
+            } else {
+                Evidence::Unvouched
+            };
+        }
+        let Some(rows) = self.rows.get(&key) else {
+            return Evidence::Unvouched;
+        };
+        let Some((_, _, first_mode)) = rows.first() else {
+            return Evidence::Unvouched;
+        };
+        if !rows
+            .iter()
+            .all(|(owner, _, mode)| owner == skill_id && mode == first_mode)
+        {
+            return Evidence::Unvouched;
+        }
+        if rows.iter().any(|(_, row_tool, _)| row_tool == tool) {
+            Evidence::Own(first_mode.clone())
+        } else {
+            Evidence::Borrowed(first_mode.clone())
+        }
+    }
+
+    fn wrote(&mut self, skill_id: &str, target: &Path, mode: sync_engine::SyncMode) {
+        let key = ownership_key(target, &mut self.memo);
+        self.written
+            .insert(key, (skill_id.to_string(), mode.as_str().to_string()));
+    }
+
+    fn has_written(&mut self, target: &Path) -> bool {
+        let key = ownership_key(target, &mut self.memo);
+        self.written.contains_key(&key)
+    }
+
+    /// Another skill was written there earlier in this run. A dry run has to
+    /// treat that path as occupied, because the real run will find it so.
+    fn written_by_other_skill(&mut self, skill_id: &str, target: &Path) -> bool {
+        let key = ownership_key(target, &mut self.memo);
+        self.written
+            .get(&key)
+            .is_some_and(|(writer, _)| writer != skill_id)
+    }
+}
+
+/// What a deploy outside the batch does with [`PathEvidence::judge`]'s answer.
+enum DeployStep {
+    /// Write, replacing only what this recorded mode authorizes (`None`:
+    /// nothing of the user's may be destroyed).
+    Write(Option<String>),
+    /// The directory already holds exactly the library's content and another
+    /// agent sharing it recorded it: add this agent's row, touch nothing.
+    Adopt(String),
+}
+
+fn deploy_step(evidence: Evidence, source: &Path, target: &Path) -> DeployStep {
+    match evidence {
+        Evidence::Own(mode) => DeployStep::Write(Some(mode)),
+        Evidence::Borrowed(mode) if copy_matches_library(&mode, source, target) => {
+            DeployStep::Adopt(mode)
+        }
+        // A link to the source, or nothing at all, is still written: neither
+        // destroys anything. Anything else is refused, as it always was.
+        Evidence::Borrowed(_) | Evidence::Unvouched => DeployStep::Write(None),
+    }
+}
+
+/// Whether a borrowed copy-mode directory holds exactly the library's content,
+/// compared the way the stranded-skill backfill does (`hash_directory` on both
+/// sides, failing closed).
+///
+/// The hash skips `.gitignore`, caches and the like, so equal hashes do not
+/// prove the copy is unedited (#593). That is acceptable here only because
+/// adopting writes nothing: a wrong answer adds a row, it never deletes.
+fn copy_matches_library(mode: &str, source: &Path, target: &Path) -> bool {
+    mode == "copy"
+        && matches!(
+            sync_engine::classify_target(target, Some(source)),
+            Ok(sync_engine::TargetState::RealDir)
+        )
+        && source.is_dir()
+        && matches!(
+            (
+                content_hash::hash_directory(target),
+                content_hash::hash_directory(source),
+            ),
+            (Ok(deployed), Ok(library)) if deployed == library
+        )
+}
+
+/// The row recording an adopted directory: nothing was written, so its mode
+/// is the borrowed evidence's and its hash the library's it was compared to.
+fn adopted_target_record(
+    skill_id: &str,
+    tool: &str,
+    target: &Path,
+    mode: String,
+    source_hash: Option<String>,
+) -> SkillTargetRecord {
+    SkillTargetRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        skill_id: skill_id.to_string(),
+        tool: tool.to_string(),
+        target_path: target.to_string_lossy().to_string(),
+        mode,
+        status: "ok".to_string(),
+        synced_at: Some(chrono::Utc::now().timestamp_millis()),
+        last_error: None,
+        source_hash,
+    }
 }
 
 /// Authorization for a deployment write: a `skill_targets` row claiming this
@@ -241,9 +715,9 @@ pub fn sync_desired_targets(
     desired_targets: &[ScenarioSyncTarget],
 ) -> Result<Vec<TargetConflict>, AppError> {
     let batch_start = Instant::now();
-    let existing_targets: HashMap<(String, String), SkillTargetRecord> = store
-        .get_all_targets()
-        .map_err(AppError::db)?
+    let all_targets = store.get_all_targets().map_err(AppError::db)?;
+    let mut evidence = PathEvidence::new(&all_targets);
+    let existing_targets: HashMap<(String, String), SkillTargetRecord> = all_targets
         .into_iter()
         .map(|target| ((target.skill_id.clone(), target.tool.clone()), target))
         .collect();
@@ -256,12 +730,6 @@ pub fn sync_desired_targets(
     for desired in desired_targets {
         let target_start = Instant::now();
         let key = (desired.skill_id.clone(), desired.tool.clone());
-        // A row claiming exactly this path is what lets us replace a copy-mode
-        // directory; anything else must be left alone (#363).
-        let recorded_mode = existing_targets
-            .get(&key)
-            .filter(|existing| Path::new(&existing.target_path) == desired.target)
-            .map(|existing| existing.mode.clone());
         if let Some(existing) = existing_targets.get(&key) {
             let target_path = PathBuf::from(&existing.target_path);
             if target_path != desired.target {
@@ -284,19 +752,7 @@ pub fn sync_desired_targets(
                         desired.tool
                     );
                 } else {
-                    match sync_engine::remove_recorded_target(&target_path, &existing.mode) {
-                        Ok(true) => {}
-                        Ok(false) => log::warn!(
-                            "Keeping {}: no longer matches its recorded {} deployment; \
-                             dropping the stale record only",
-                            target_path.display(),
-                            existing.mode
-                        ),
-                        Err(e) => log::warn!(
-                            "Failed to remove stale target {}: {e}",
-                            target_path.display()
-                        ),
-                    }
+                    release_abandoned_target(&target_path, &existing.mode, &desired.tool);
                 }
                 if let Err(e) = store.delete_target(&desired.skill_id, &desired.tool) {
                     log::warn!(
@@ -305,37 +761,64 @@ pub fn sync_desired_targets(
                         desired.tool
                     );
                 }
-            } else if existing.status == "ok" {
-                if let Some(check_mode) = skip_check_mode(&existing.mode, desired.mode) {
-                    if sync_engine::is_target_current(
-                        &desired.source,
-                        &desired.target,
-                        check_mode,
-                        existing.source_hash.as_deref(),
-                        desired.source_hash.as_deref(),
-                    ) {
-                        // Surface the Windows fallback case in logs so operators
-                        // can tell when a target is permanently on Copy because
-                        // an earlier symlink_dir() failed (issue #153). Helpful
-                        // when a user later enables Developer Mode and wonders
-                        // why Symlink isn't being re-attempted.
-                        if existing.mode == "copy"
-                            && matches!(desired.mode, sync_engine::SyncMode::Symlink)
-                        {
-                            log::debug!(
-                                "sync_desired_targets: skill {} ({}) staying on copy fallback for {} (content unchanged); trigger a manual resync to retry symlink",
-                                desired.skill_id,
-                                desired.skill_name,
-                                desired.tool
-                            );
-                        }
-                        skipped_count += 1;
-                        continue;
-                    }
+            } else if recorded_target_is_current(
+                Some(existing),
+                &desired.source,
+                &desired.target,
+                desired.mode,
+                desired.source_hash.as_deref(),
+            ) {
+                // Surface the Windows fallback case in logs so operators
+                // can tell when a target is permanently on Copy because
+                // an earlier symlink_dir() failed (issue #153). Helpful
+                // when a user later enables Developer Mode and wonders
+                // why Symlink isn't being re-attempted.
+                if existing.mode == "copy" && matches!(desired.mode, sync_engine::SyncMode::Symlink)
+                {
+                    log::debug!(
+                        "sync_desired_targets: skill {} ({}) staying on copy fallback for {} (content unchanged); undeploy and deploy the skill again to retry symlink",
+                        desired.skill_id,
+                        desired.skill_name,
+                        desired.tool
+                    );
                 }
+                skipped_count += 1;
+                continue;
+            }
+            // Same path, out of date: an edited copy is flagged, not replaced.
+            if target_path == desired.target && keep_if_edited(store, existing, STATUS_EDITED) {
+                skipped_count += 1;
+                continue;
             }
         }
 
+        // This agent's own row is what lets us replace a copy-mode directory;
+        // another agent's row on a shared directory only lets us adopt an
+        // identical copy. Anything else must be left alone (#363, `PathEvidence`).
+        let recorded_mode = match deploy_step(
+            evidence.judge(&desired.skill_id, &desired.tool, &desired.target),
+            &desired.source,
+            &desired.target,
+        ) {
+            DeployStep::Write(mode) => mode,
+            DeployStep::Adopt(mode) => {
+                let record = adopted_target_record(
+                    &desired.skill_id,
+                    &desired.tool,
+                    &desired.target,
+                    mode,
+                    desired.source_hash.clone(),
+                );
+                if let Err(e) = store.insert_target(&record) {
+                    log::warn!(
+                        "Failed to insert adopted target for skill {}: {e}",
+                        desired.skill_id
+                    );
+                }
+                synced_count += 1;
+                continue;
+            }
+        };
         match sync_engine::sync_skill(
             &desired.source,
             &desired.target,
@@ -343,6 +826,7 @@ pub fn sync_desired_targets(
             replace_policy(recorded_mode.as_deref()),
         ) {
             Ok(actual_mode) => {
+                evidence.wrote(&desired.skill_id, &desired.target, actual_mode);
                 let now = chrono::Utc::now().timestamp_millis();
                 let target_record = SkillTargetRecord {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -410,6 +894,60 @@ pub fn sync_desired_targets(
     Ok(refusals)
 }
 
+/// Preview the ownership decisions made by `sync_desired_targets` without changing targets.
+pub fn preflight_scenario_sync_targets(
+    store: &SkillStore,
+    desired_targets: &[ScenarioSyncTarget],
+) -> Result<(), AppError> {
+    let mut evidence = PathEvidence::new(&store.get_all_targets().map_err(AppError::db)?);
+    let mut conflicts = Vec::new();
+    for desired in desired_targets {
+        // The real run will find another skill's deployment here even though
+        // the disk does not show it yet.
+        if evidence.written_by_other_skill(&desired.skill_id, &desired.target) {
+            conflicts.push(TargetConflictDetail {
+                path: desired.target.display().to_string(),
+                reason: sync_engine::ReplacePolicy::NoClobber.describe().to_string(),
+            });
+            continue;
+        }
+        let recorded_mode = match deploy_step(
+            evidence.judge(&desired.skill_id, &desired.tool, &desired.target),
+            &desired.source,
+            &desired.target,
+        ) {
+            DeployStep::Write(mode) => mode,
+            DeployStep::Adopt(_) => continue,
+        };
+        match sync_engine::preflight_replace(
+            &desired.source,
+            &desired.target,
+            desired.mode,
+            replace_policy(recorded_mode.as_deref()),
+        ) {
+            Ok(()) => evidence.wrote(&desired.skill_id, &desired.target, desired.mode),
+            Err(error) => match error.downcast_ref::<sync_engine::ReplaceRefused>() {
+                Some(refused) => conflicts.push(TargetConflictDetail {
+                    path: refused.target.display().to_string(),
+                    reason: refused.reason.to_string(),
+                }),
+                None => return Err(AppError::io(error)),
+            },
+        }
+    }
+    if conflicts.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::target_conflict(
+            format!(
+                "Refusing to sync: {} target(s) would overwrite content that is not ours. Nothing was changed.",
+                conflicts.len()
+            ),
+            conflicts,
+        ))
+    }
+}
+
 /// Turn reported refusals into the error a user-initiated command should show.
 /// Deliberately says only that these targets were skipped — everything else in
 /// the operation did apply, so claiming "nothing happened" would be false.
@@ -439,9 +977,11 @@ pub fn refusals_to_error(refusals: Vec<TargetConflict>) -> Result<(), AppError> 
     ))
 }
 
+/// A switch leaves exactly the new preset on the agents (SID-98): every
+/// managed skill outside it goes, skills added directly included. Edited
+/// copies stay, flagged.
 pub fn unsync_obsolete_scenario_targets(
     store: &SkillStore,
-    old_scenario_id: &str,
     desired_targets: &[ScenarioSyncTarget],
 ) -> Result<(), AppError> {
     let desired_paths: HashMap<(String, String), PathBuf> = desired_targets
@@ -454,29 +994,59 @@ pub fn unsync_obsolete_scenario_targets(
         })
         .collect();
 
-    let old_skill_ids = store
-        .get_skill_ids_for_scenario(old_scenario_id)
-        .map_err(AppError::db)?;
-    for skill_id in &old_skill_ids {
-        let targets = store.get_targets_for_skill(skill_id).unwrap_or_default();
-        for target in &targets {
-            let path = PathBuf::from(&target.target_path);
-            let key = (skill_id.clone(), target.tool.clone());
-            if desired_paths.get(&key) == Some(&path) {
-                continue;
-            }
+    let retained_paths: HashSet<_> = desired_paths.values().collect();
+    for target in &store.get_all_targets().map_err(AppError::db)? {
+        let path = PathBuf::from(&target.target_path);
+        let key = (target.skill_id.clone(), target.tool.clone());
+        if desired_paths.get(&key) == Some(&path)
+            || (!desired_paths.contains_key(&key)
+                && keep_if_edited(store, target, STATUS_EDITED_LEFT))
+        {
+            continue;
+        }
 
-            remove_recorded_or_warn(&path, &target.mode);
-            if let Err(e) = store.delete_target(skill_id, &target.tool) {
-                log::warn!(
-                    "Failed to delete target record for skill {skill_id}, tool {}: {e}",
-                    target.tool
-                );
+        if !retained_paths.contains(&path) {
+            if desired_paths.contains_key(&key) {
+                release_abandoned_target(&path, &target.mode, &target.tool);
+            } else {
+                remove_recorded_or_warn(&path, &target.mode);
             }
+        }
+        if let Err(e) = store.delete_target(&target.skill_id, &target.tool) {
+            log::warn!(
+                "Failed to delete target record for skill {}, tool {}: {e}",
+                target.skill_id,
+                target.tool
+            );
         }
     }
 
     Ok(())
+}
+
+/// What switching to `scenario_id` would take off the agents, as
+/// (skill name, agent) pairs, for the first switch's preview.
+pub fn preview_switch_removals(
+    store: &SkillStore,
+    scenario_id: &str,
+) -> Result<Vec<(String, String)>, AppError> {
+    let desired: HashSet<(String, String)> = collect_scenario_sync_targets(store, scenario_id)?
+        .into_iter()
+        .map(|t| (t.skill_id, t.tool))
+        .collect();
+    let mut removals = Vec::new();
+    for target in store.get_all_targets().map_err(AppError::db)? {
+        if desired.contains(&(target.skill_id.clone(), target.tool.clone())) {
+            continue;
+        }
+        let name = store
+            .get_skill_by_id(&target.skill_id)
+            .map_err(AppError::db)?
+            .map_or(target.skill_id.clone(), |s| s.name);
+        removals.push((name, target.tool));
+    }
+    removals.sort();
+    Ok(removals)
 }
 
 pub fn unsync_scenario_skills(store: &SkillStore, scenario_id: &str) -> Result<(), AppError> {
@@ -487,6 +1057,9 @@ pub fn unsync_scenario_skills(store: &SkillStore, scenario_id: &str) -> Result<(
     for skill_id in &skill_ids {
         let targets = store.get_targets_for_skill(skill_id).unwrap_or_default();
         for target in &targets {
+            if keep_if_edited(store, target, STATUS_EDITED_LEFT) {
+                continue;
+            }
             let path = PathBuf::from(&target.target_path);
             remove_recorded_or_warn(&path, &target.mode);
             if let Err(e) = store.delete_target(skill_id, &target.tool) {
@@ -513,19 +1086,78 @@ pub fn apply_scenario_to_default(
     store: &SkillStore,
     scenario_id: &str,
 ) -> Result<Vec<TargetConflict>, AppError> {
-    ensure_scenario_exists(store, scenario_id)?;
-    let desired_targets = collect_scenario_sync_targets(store, scenario_id)?;
+    apply_scenario_reviewed(store, scenario_id, None)
+}
 
-    if let Ok(Some(old_id)) = store.get_active_scenario_id() {
-        if old_id != scenario_id {
-            unsync_obsolete_scenario_targets(store, &old_id, &desired_targets)?;
+pub fn apply_scenario_reviewed(
+    store: &SkillStore,
+    scenario_id: &str,
+    review: Option<&str>,
+) -> Result<Vec<TargetConflict>, AppError> {
+    super::sync_metadata::with_repo_lock("switch preset", || {
+        super::change_review::check(store, review, "switch", scenario_id, None)?;
+        ensure_scenario_exists(store, scenario_id)?;
+        let desired = collect_scenario_sync_targets(store, scenario_id)?;
+        unsync_obsolete_scenario_targets(store, &desired)?;
+        store.set_active_scenario(scenario_id)?;
+        super::sync_metadata::write_all_from_db_unlocked(store)?;
+        Ok(sync_desired_targets(store, &desired)?)
+    })
+    .map_err(AppError::db)
+}
+
+/// Exact host-local effects. Other Sync hosts calculate their own targets later.
+pub fn preview_switch_review(store: &SkillStore, id: &str) -> anyhow::Result<serde_json::Value> {
+    use serde_json::json;
+    ensure_scenario_exists(store, id)?;
+    let desired = collect_scenario_sync_targets(store, id)?;
+    let mut targets = store.get_all_targets()?;
+    targets.sort_by(|a, b| (&a.skill_id, &a.tool).cmp(&(&b.skill_id, &b.tool)));
+    let mut additions = Vec::new();
+    let mut removals = Vec::new();
+    let mut preserved = Vec::new();
+    let mut state = Vec::new();
+    for target in &targets {
+        let edited = edited_here(target);
+        let owned =
+            sync_engine::matches_recorded_deployment(Path::new(&target.target_path), &target.mode)?;
+        let exists = match std::fs::symlink_metadata(&target.target_path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        let wanted = desired.iter().any(|d| {
+            d.skill_id == target.skill_id
+                && d.tool == target.tool
+                && d.target == Path::new(&target.target_path)
+        });
+        let name = store
+            .get_skill_by_id(&target.skill_id)?
+            .map(|s| s.name)
+            .unwrap_or_else(|| target.skill_id.clone());
+        let item = json!({"name":name,"agent":target.tool,"path":target.target_path});
+        if exists && (edited || !owned) {
+            preserved.push(item);
+        } else if !wanted && exists {
+            removals.push(item);
         }
+        state.push(json!({"target":target,"edited":edited,"owned":owned,"exists":exists}));
     }
-
-    store
-        .set_active_scenario(scenario_id)
-        .map_err(AppError::db)?;
-    sync_desired_targets(store, &desired_targets)
+    let mut desired_state = Vec::new();
+    for d in &desired {
+        if !targets.iter().any(|t| {
+            t.skill_id == d.skill_id && t.tool == d.tool && Path::new(&t.target_path) == d.target
+        }) {
+            additions.push(json!({"name":d.skill_name,"agent":d.tool,"path":d.target}));
+        }
+        desired_state.push(json!({"id":d.skill_id,"name":d.skill_name,"agent":d.tool,"path":d.target,"source":d.source,"mode":d.mode.as_str(),"revision":d.source_hash}));
+    }
+    desired_state.sort_by_key(|v| v.to_string());
+    let active = store.get_active_scenario_id()?;
+    let presets = store.get_all_scenarios()?;
+    Ok(
+        json!({"kind":"switch","key":id,"files":[],"left_label":active.as_ref().and_then(|id|presets.iter().find(|p| &p.id==id)).map(|p|&p.name),"right_label":presets.iter().find(|p|p.id==id).map(|p|&p.name),"additions":additions,"removals":removals,"preserved":preserved,"state":state,"desired":desired_state,"active":active}),
+    )
 }
 
 pub fn sync_skill_to_active_scenario(
@@ -544,33 +1176,72 @@ pub fn sync_skill_to_active_scenario(
             let source = PathBuf::from(&skill.central_path);
             let target_name = sync_engine::target_dir_name(&source, &skill.name);
             let old_targets = store.get_targets_for_skill(skill_id).unwrap_or_default();
+            let mut evidence = PathEvidence::new(&store.get_all_targets().map_err(AppError::db)?);
             for adapter in &adapters {
-                let target = adapter.skills_dir().join(&target_name);
-                let mut recorded_mode: Option<String> = None;
+                let target = deployment_target(adapter, &target_name, skill_id, &old_targets);
                 if let Some(old) = old_targets.iter().find(|t| t.tool == adapter.key) {
+                    if Path::new(&old.target_path) == target
+                        && keep_if_edited(store, old, STATUS_EDITED)
+                    {
+                        continue;
+                    }
                     let old_path = PathBuf::from(&old.target_path);
                     if old_path != target {
-                        match sync_engine::remove_recorded_target(&old_path, &old.mode) {
-                            Ok(true) => {}
-                            Ok(false) => log::warn!(
-                                "Keeping {}: no longer matches its recorded {} deployment; \
-                                 dropping the stale record only",
+                        // As in `sync_desired_targets`: a path another tool
+                        // still deploys to is its live deployment.
+                        let claimed_by_another_tool = old_targets.iter().any(|other| {
+                            other.tool != adapter.key && Path::new(&other.target_path) == old_path
+                        });
+                        if claimed_by_another_tool {
+                            log::info!(
+                                "Keeping {}: still the deployment target of another tool; \
+                                 dropping {}'s stale record only",
                                 old_path.display(),
-                                old.mode
-                            ),
-                            Err(e) => log::warn!(
-                                "Failed to remove stale target {}: {e}",
-                                old_path.display()
-                            ),
+                                adapter.key
+                            );
+                        } else {
+                            release_abandoned_target(&old_path, &old.mode, &adapter.key);
                         }
                         let _ = store.delete_target(skill_id, &adapter.key);
-                    } else {
-                        recorded_mode = Some(old.mode.clone());
                     }
                 }
 
                 let mode =
                     sync_engine::sync_mode_for_tool(&adapter.key, configured_mode.as_deref());
+                let same_path_record = old_targets
+                    .iter()
+                    .find(|old| old.tool == adapter.key && Path::new(&old.target_path) == target);
+                if recorded_target_is_current(
+                    same_path_record,
+                    &source,
+                    &target,
+                    mode,
+                    skill.content_hash.as_deref(),
+                ) {
+                    continue;
+                }
+                // As in `sync_desired_targets`: another agent sharing this
+                // skills directory may hold a row that lets us adopt it.
+                let recorded_mode = match deploy_step(
+                    evidence.judge(skill_id, &adapter.key, &target),
+                    &source,
+                    &target,
+                ) {
+                    DeployStep::Write(mode) => mode,
+                    DeployStep::Adopt(mode) => {
+                        let record = adopted_target_record(
+                            skill_id,
+                            &adapter.key,
+                            &target,
+                            mode,
+                            skill.content_hash.clone(),
+                        );
+                        if let Err(e) = store.insert_target(&record) {
+                            log::warn!("Failed to insert adopted target for skill {skill_id}: {e}");
+                        }
+                        continue;
+                    }
+                };
                 match sync_engine::sync_skill(
                     &source,
                     &target,
@@ -578,6 +1249,7 @@ pub fn sync_skill_to_active_scenario(
                     replace_policy(recorded_mode.as_deref()),
                 ) {
                     Ok(actual_mode) => {
+                        evidence.wrote(skill_id, &target, actual_mode);
                         let now = chrono::Utc::now().timestamp_millis();
                         let target_record = super::skill_store::SkillTargetRecord {
                             id: uuid::Uuid::new_v4().to_string(),
@@ -607,12 +1279,16 @@ pub fn sync_skill_to_active_scenario(
     Ok(())
 }
 
+/// "Default" has one id everywhere, so two hosts never create two of them
+/// (SID-98). It is made only when the library has no presets.
+pub const DEFAULT_PRESET_ID: &str = "default";
+
 pub fn ensure_default_startup_scenario(store: &SkillStore) -> Result<(), AppError> {
     let mut scenarios = store.get_all_scenarios().map_err(AppError::db)?;
     if scenarios.is_empty() {
         let now = chrono::Utc::now().timestamp_millis();
         let default_scenario = ScenarioRecord {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: DEFAULT_PRESET_ID.to_string(),
             name: "Default".to_string(),
             description: Some("Default startup scenario".to_string()),
             icon: None,
@@ -659,7 +1335,7 @@ pub fn ensure_cli_scenario_state(store: &SkillStore) -> Result<(), AppError> {
     if scenarios.is_empty() {
         let now = chrono::Utc::now().timestamp_millis();
         let default_scenario = ScenarioRecord {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: DEFAULT_PRESET_ID.to_string(),
             name: "Default".to_string(),
             description: Some("Default startup scenario".to_string()),
             icon: None,
@@ -723,11 +1399,11 @@ pub fn sync_active_scenario_to_tool(store: &SkillStore, tool_key: &str) {
 /// thing the user asked us to take over. Ordinary deployment must never do
 /// that, so the two intents cannot share a code path (#363).
 #[derive(Debug, Clone, Copy)]
-pub enum DeployIntent {
+pub enum DeployIntent<'a> {
     /// Ordinary deployment: replace only what our own records vouch for.
     Managed,
-    /// The user explicitly asked us to take over whatever is at this path.
-    AdoptExisting,
+    /// The user explicitly asked us to take over this scanned skill path.
+    AdoptExisting(&'a Path),
 }
 
 /// Re-point every `source_ref` that names `target` at the referring skill's own
@@ -797,7 +1473,7 @@ pub fn sync_single_skill_to_tool(
     store: &SkillStore,
     skill_id: &str,
     tool: &str,
-    intent: DeployIntent,
+    intent: DeployIntent<'_>,
 ) -> Result<(), AppError> {
     let adapter = tool_adapters::find_adapter_with_store(store, tool)
         .ok_or_else(|| AppError::not_found(format!("Unknown tool: {}", tool)))?;
@@ -822,30 +1498,70 @@ pub fn sync_single_skill_to_tool(
         .ok_or_else(|| AppError::not_found("Skill not found"))?;
 
     let source = PathBuf::from(&skill.central_path);
-    let target = adapter
-        .skills_dir()
-        .join(sync_engine::target_dir_name(&source, &skill.name));
+    let existing_targets = store.get_targets_for_skill(skill_id).unwrap_or_default();
+    let target = match intent {
+        DeployIntent::AdoptExisting(path) => {
+            let root = adapter.skills_dir();
+            if !is_skill_path_within_root(path, &root) {
+                return Err(AppError::invalid_input(
+                    "Skill path is outside the agent skills directory",
+                ));
+            }
+            path.to_path_buf()
+        }
+        DeployIntent::Managed => deployment_target(
+            &adapter,
+            &sync_engine::target_dir_name(&source, &skill.name),
+            skill_id,
+            &existing_targets,
+        ),
+    };
     let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
     let mode = sync_engine::sync_mode_for_tool(tool, configured_mode.as_deref());
-    let recorded_mode = match intent {
-        DeployIntent::AdoptExisting => None,
-        DeployIntent::Managed => store
-            .get_targets_for_skill(skill_id)
-            .unwrap_or_default()
-            .into_iter()
-            .find(|existing| existing.tool == tool && Path::new(&existing.target_path) == target)
-            .map(|existing| existing.mode),
+    // Another agent sharing this skills directory may hold the only row for
+    // the path (`PathEvidence`). That row lets this agent adopt an identical
+    // copy, not replace one.
+    let step = match intent {
+        DeployIntent::AdoptExisting(_) => DeployStep::Write(None),
+        DeployIntent::Managed => {
+            let all_targets = store.get_all_targets().map_err(AppError::db)?;
+            let evidence = PathEvidence::new(&all_targets).judge(skill_id, tool, &target);
+            deploy_step(evidence, &source, &target)
+        }
+    };
+    let recorded_mode = match step {
+        DeployStep::Write(mode) => mode,
+        DeployStep::Adopt(mode) => {
+            let record =
+                adopted_target_record(skill_id, tool, &target, mode, skill.content_hash.clone());
+            return store.insert_target(&record).map_err(AppError::db);
+        }
     };
     let policy = match intent {
-        DeployIntent::AdoptExisting => sync_engine::ReplacePolicy::UserConfirmed,
+        DeployIntent::AdoptExisting(_) => sync_engine::ReplacePolicy::UserConfirmed,
         DeployIntent::Managed => replace_policy(recorded_mode.as_deref()),
     };
-    if matches!(intent, DeployIntent::AdoptExisting) {
+    if matches!(intent, DeployIntent::AdoptExisting(_)) {
         // The directory at `target` may still be the import source of the very
         // skill being deployed (or of a sibling record): re-point those at
         // central BEFORE the replacement, so a failure partway through the
         // adoption can never leave a dangling source behind (#425).
         detach_source_refs_from_adoption_target(store, &target)?;
+    }
+    if matches!(intent, DeployIntent::Managed) {
+        let same_path_record = existing_targets
+            .iter()
+            .find(|existing| existing.tool == tool && Path::new(&existing.target_path) == target);
+        if recorded_target_is_current(
+            same_path_record,
+            &source,
+            &target,
+            mode,
+            skill.content_hash.as_deref(),
+        ) || same_path_record.is_some_and(|row| keep_if_edited(store, row, STATUS_EDITED))
+        {
+            return Ok(());
+        }
     }
     let actual_mode =
         sync_engine::sync_skill(&source, &target, mode, policy).map_err(AppError::io)?;
@@ -873,14 +1589,7 @@ pub enum BatchApplyMode {
     Remove,
 }
 
-/// Apply a batch of `(skill_id × tool_key)` pairs in either Add or Remove mode
-/// without touching `active_scenario_id` or `scenario_skill_tools` toggles.
-///
-/// This is the tray-side preset apply primitive. Unlike [`sync_single_skill_to_tool`]
-/// (which is wrapped by the `sync_skill_to_tool` Tauri command and carries the
-/// implicit active-preset toggle side-effect), this batch is a pure
-/// "write/remove files + maintain `skill_targets` rows" operation.
-///
+/// Direct changes stay on this host. Only explicit preset toggles go to Sync.
 /// Remove mode handles shared physical paths: a `target_path` may be referenced
 /// by multiple `(skill_id, tool)` records when several tools resolve to the same
 /// skills directory. The filesystem path is only removed when no remaining
@@ -897,15 +1606,75 @@ pub fn apply_skills_to_tools(
     }
 
     match mode {
-        BatchApplyMode::Add => apply_add(store, skill_ids, tool_keys),
+        BatchApplyMode::Add => apply_add(store, &skills_to_add(store, skill_ids), tool_keys, false),
         BatchApplyMode::Remove => apply_remove(store, skill_ids, tool_keys),
     }
 }
 
-fn apply_add(
+/// Check the same targets and ownership rules as batch deployment without writing.
+pub fn preflight_add_skills_to_tools(
     store: &SkillStore,
     skill_ids: &[String],
     tool_keys: &[String],
+) -> Result<(), AppError> {
+    if skill_ids.is_empty() || tool_keys.is_empty() {
+        return Ok(());
+    }
+    apply_add(store, &skills_to_add(store, skill_ids), tool_keys, true)
+}
+
+/// The same check for a skill about to be created, so a refusal leaves nothing
+/// to roll back. It has no row yet, so no target can already be recorded for it.
+pub fn preflight_add_new_skill_to_tools(
+    store: &SkillStore,
+    name: &str,
+    central_path: &Path,
+    tool_keys: &[String],
+) -> Result<(), AppError> {
+    if tool_keys.is_empty() {
+        return Ok(());
+    }
+    let skill = SkillToAdd {
+        id: String::new(),
+        name: name.to_string(),
+        central_path: central_path.to_path_buf(),
+        content_hash: None,
+    };
+    apply_add(store, &[skill], tool_keys, true)
+}
+
+/// What deployment needs to know about a skill.
+#[derive(Clone)]
+struct SkillToAdd {
+    id: String,
+    name: String,
+    central_path: PathBuf,
+    content_hash: Option<String>,
+}
+
+fn skills_to_add(store: &SkillStore, skill_ids: &[String]) -> Vec<SkillToAdd> {
+    skill_ids
+        .iter()
+        .filter_map(|skill_id| {
+            let Ok(Some(skill)) = store.get_skill_by_id(skill_id) else {
+                log::warn!("apply_skills_to_tools: skill {skill_id} not found");
+                return None;
+            };
+            Some(SkillToAdd {
+                id: skill.id,
+                name: skill.name,
+                central_path: PathBuf::from(skill.central_path),
+                content_hash: skill.content_hash,
+            })
+        })
+        .collect()
+}
+
+fn apply_add(
+    store: &SkillStore,
+    skills: &[SkillToAdd],
+    tool_keys: &[String],
+    preflight_only: bool,
 ) -> Result<(), AppError> {
     let configured_mode = store.get_setting("sync_mode").map_err(AppError::db)?;
     let disabled = tool_service::get_disabled_tools(store);
@@ -935,7 +1704,7 @@ fn apply_add(
     // finished copy cannot be undone — but nothing is written until every pair
     // has been judged.
     struct PlannedPair {
-        skill: crate::core::skill_store::SkillRecord,
+        skill: SkillToAdd,
         tool_key: String,
         source: PathBuf,
         target: PathBuf,
@@ -944,12 +1713,8 @@ fn apply_add(
 
     let existing_targets = store.get_all_targets().map_err(AppError::db)?;
     let mut plan: Vec<PlannedPair> = Vec::new();
-    for skill_id in skill_ids {
-        let Ok(Some(skill)) = store.get_skill_by_id(skill_id) else {
-            log::warn!("apply_skills_to_tools: skill {skill_id} not found");
-            continue;
-        };
-        let source = PathBuf::from(&skill.central_path);
+    for skill in skills {
+        let source = skill.central_path.clone();
         let target_name = sync_engine::target_dir_name(&source, &skill.name);
         for (tool_key, adapter) in &adapters {
             plan.push(PlannedPair {
@@ -957,7 +1722,7 @@ fn apply_add(
                 tool_key: tool_key.clone(),
                 mode: sync_engine::sync_mode_for_tool(tool_key, configured_mode.as_deref()),
                 source: source.clone(),
-                target: adapter.skills_dir().join(&target_name),
+                target: deployment_target(adapter, &target_name, &skill.id, &existing_targets),
             });
         }
     }
@@ -998,51 +1763,9 @@ fn apply_add(
         )));
     }
 
-    // Ownership belongs to the path, not to the (skill, tool) pair. When two
-    // agents share a skills directory, a row for either one vouches for the
-    // object there, so evidence is pooled per path before judging — otherwise
-    // the pair without its own row would refuse a target we demonstrably own.
-    // Pool the distinct recorded modes per path, then keep the evidence only
-    // when they agree. Contradictory rows must refuse, exactly as in the
-    // removal path — taking whichever one came first would let a stale `copy`
-    // row authorize deleting a real directory, and HashMap order is not even
-    // deterministic about which one that is.
-    // Pooled from every existing row that lands on a planned path, not just
-    // from the pairs in this batch: `skill_targets` is unique on
-    // `(skill_id, tool)`, not on `target_path`, so a row we did not select can
-    // still be a claim on the same object — and a contradictory one.
-    // Keyed by directory entry rather than by path string, so a row spelled
-    // differently (symlinked ancestor, `..`) but naming the same object still
-    // counts as evidence about it.
-    let mut key_memo: HashMap<PathBuf, PathBuf> = HashMap::new();
-    let planned_keys: HashSet<PathBuf> = plan
-        .iter()
-        .map(|pair| ownership_key(&pair.target, &mut key_memo))
-        .collect();
-    let mut modes_by_key: HashMap<PathBuf, HashSet<&str>> = HashMap::new();
-    for row in &existing_targets {
-        let key = ownership_key(Path::new(row.target_path.as_str()), &mut key_memo);
-        if planned_keys.contains(&key) {
-            modes_by_key
-                .entry(key)
-                .or_default()
-                .insert(row.mode.as_str());
-        }
-    }
-    let evidence_by_key: HashMap<&PathBuf, &str> = modes_by_key
-        .iter()
-        .filter_map(|(key, modes)| {
-            let mut it = modes.iter();
-            match (it.next(), it.next()) {
-                (Some(only), None) => Some((key, *only)),
-                _ => None,
-            }
-        })
-        .collect();
-    let evidence_for = |target: &Path, memo: &mut HashMap<PathBuf, PathBuf>| -> Option<&str> {
-        let key = ownership_key(target, memo);
-        evidence_by_key.get(&key).copied()
-    };
+    // Shared skills directories: a row of another agent on the same path
+    // vouches for it, see `PathEvidence`.
+    let mut evidence = PathEvidence::new(&existing_targets);
     let mut preflighted: HashSet<&Path> = HashSet::new();
     for pair in &plan {
         if !preflighted.insert(pair.target.as_path()) {
@@ -1052,7 +1775,11 @@ fn apply_add(
             &pair.source,
             &pair.target,
             pair.mode,
-            replace_policy(evidence_for(&pair.target, &mut key_memo)),
+            replace_policy(
+                evidence
+                    .judge(&pair.skill.id, &pair.tool_key, &pair.target)
+                    .any_mode(),
+            ),
         ) {
             // Keep the refusal's own path and reason: the caller may be an
             // agent that has to name the directory in the way and offer the
@@ -1090,14 +1817,13 @@ fn apply_add(
         );
         return Err(AppError::target_conflict(summary, conflicts));
     }
+    if preflight_only {
+        return Ok(());
+    }
 
     let mut synced = 0usize;
     let mut failed = 0usize;
-    // Several tools can resolve to one skills directory, so two pairs of this
-    // batch may write the same path. The second one has no row of its own yet,
-    // and without this it would refuse the directory the first one just created
-    // (only visible in copy mode — a symlink already points at the source).
-    let mut written_in_batch: HashMap<&Path, String> = HashMap::new();
+    let mut left = 0usize;
     for pair in &plan {
         let PlannedPair {
             skill,
@@ -1107,20 +1833,31 @@ fn apply_add(
             mode,
         } = pair;
         let skill_id = &skill.id;
-        // What this batch just wrote outranks the row: the row describes the
-        // previous deployment, the batch describes what is on disk right now.
-        // Preferring the row would make the second pair on a shared path refuse
-        // the directory the first pair created after a mode change.
-        // Same precedence the preflight used, and deliberately NOT falling back
-        // to this pair's own `recorded_mode`: that would reinstate a row the
-        // conflict rule above just rejected as ambiguous.
-        let effective_mode = written_in_batch
-            .get(target.as_path())
-            .map(String::as_str)
-            .or_else(|| evidence_for(target, &mut key_memo));
-        match sync_engine::sync_skill(source, target, *mode, replace_policy(effective_mode)) {
+        // Several tools can resolve to one skills directory, so two pairs of
+        // this batch may write the same path. What this batch just wrote there
+        // is not this pair's record, so it must not be skipped as current.
+        if !evidence.has_written(target) {
+            let own_record = existing_targets.iter().find(|row| {
+                row.skill_id == *skill_id
+                    && row.tool == *tool_key
+                    && Path::new(&row.target_path) == target
+            });
+            if recorded_target_is_current(
+                own_record,
+                source,
+                target,
+                *mode,
+                skill.content_hash.as_deref(),
+            ) || own_record.is_some_and(|row| keep_if_edited(store, row, STATUS_EDITED))
+            {
+                left += 1;
+                continue;
+            }
+        }
+        let recorded = evidence.judge(skill_id, tool_key, target);
+        match sync_engine::sync_skill(source, target, *mode, replace_policy(recorded.any_mode())) {
             Ok(actual_mode) => {
-                written_in_batch.insert(target.as_path(), actual_mode.as_str().to_string());
+                evidence.wrote(skill_id, target, actual_mode);
                 let now = chrono::Utc::now().timestamp_millis();
                 let target_record = SkillTargetRecord {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -1154,8 +1891,8 @@ fn apply_add(
     }
 
     log::info!(
-        "apply_skills_to_tools(Add): skills={} tools={} synced={synced} failed={failed}",
-        skill_ids.len(),
+        "apply_skills_to_tools(Add): skills={} tools={} synced={synced} left={left} failed={failed}",
+        skills.len(),
         adapters.len(),
     );
     Ok(())
@@ -1208,10 +1945,13 @@ fn apply_remove(
     // with an error, because the rows above are already gone — returning Err
     // here would leave callers thinking nothing happened. So on a read error,
     // keep every path and stop.
+    // Keyed by directory entry, as deployment pools them: a surviving row that
+    // reaches the same directory through a symlinked parent still uses it.
+    let mut key_memo: HashMap<PathBuf, PathBuf> = HashMap::new();
     let still_referenced: HashSet<PathBuf> = match store.get_all_targets() {
         Ok(rows) => rows
             .into_iter()
-            .map(|t| PathBuf::from(&t.target_path))
+            .map(|t| ownership_key(Path::new(&t.target_path), &mut key_memo))
             .collect(),
         Err(e) => {
             log::warn!(
@@ -1243,7 +1983,7 @@ fn apply_remove(
     let mut removed = 0usize;
     let mut preserved = 0usize;
     for (path, recorded_modes) in candidates {
-        if still_referenced.contains(path) {
+        if still_referenced.contains(&ownership_key(path, &mut key_memo)) {
             log::debug!(
                 "apply_skills_to_tools(Remove): keeping {} (still referenced by another target)",
                 path.display()
@@ -1302,7 +2042,6 @@ fn apply_remove(
 #[cfg(test)]
 mod sync_desired_targets_tests {
     use super::*;
-    use crate::core::central_repo;
     use crate::core::skill_store::{SkillRecord, SkillStore, SkillTargetRecord};
     use std::fs;
     use tempfile::tempdir;
@@ -1405,6 +2144,131 @@ mod sync_desired_targets_tests {
         assert!(
             moved.join("SKILL.md").exists(),
             "kimi was not deployed to its new path"
+        );
+
+        central_repo::set_test_base_dir_override(None);
+    }
+
+    /// An agent moving to the shared `~/.agents/skills` (Codex left
+    /// `~/.codex/skills`) takes its own old link with it, but leaves a real
+    /// directory that replaced the link where it is.
+    #[cfg(unix)]
+    #[test]
+    fn moving_to_the_shared_folder_removes_our_old_link_and_keeps_a_real_dir() {
+        let _lock = central_repo::test_base_dir_lock();
+        let tmp = tempdir().unwrap();
+        let base = tmp.path().join("repo");
+        central_repo::set_test_base_dir_override(Some(base.clone()));
+        fs::create_dir_all(central_repo::skills_dir()).unwrap();
+        let store = SkillStore::new(&base.join("test.db")).unwrap();
+        let native = tmp.path().join("codex-skills");
+        let shared = tmp.path().join("agents-skills");
+        fs::create_dir_all(&native).unwrap();
+
+        let mut desired = Vec::new();
+        for name in ["linked", "replaced"] {
+            let source = central_repo::skills_dir().join(name);
+            fs::create_dir_all(&source).unwrap();
+            fs::write(source.join("SKILL.md"), name).unwrap();
+            store
+                .insert_skill(&SkillRecord {
+                    id: name.to_string(),
+                    name: name.to_string(),
+                    description: None,
+                    source_type: "import".to_string(),
+                    source_ref: None,
+                    source_ref_resolved: None,
+                    source_subpath: None,
+                    source_branch: None,
+                    source_revision: None,
+                    remote_revision: None,
+                    central_path: source.to_string_lossy().to_string(),
+                    content_hash: None,
+                    enabled: true,
+                    created_at: 1,
+                    updated_at: 1,
+                    status: "ok".to_string(),
+                    update_status: "local_only".to_string(),
+                    last_checked_at: None,
+                    last_check_error: None,
+                })
+                .unwrap();
+            store
+                .insert_target(&SkillTargetRecord {
+                    id: format!("target-{name}"),
+                    skill_id: name.to_string(),
+                    tool: "codex".to_string(),
+                    target_path: native.join(name).to_string_lossy().to_string(),
+                    mode: "symlink".to_string(),
+                    status: "ok".to_string(),
+                    synced_at: Some(1),
+                    last_error: None,
+                    source_hash: None,
+                })
+                .unwrap();
+            desired.push(ScenarioSyncTarget {
+                skill_id: name.to_string(),
+                skill_name: name.to_string(),
+                tool: "codex".to_string(),
+                source: source.clone(),
+                target: shared.join(name),
+                mode: sync_engine::SyncMode::Symlink,
+                source_hash: None,
+            });
+            std::os::unix::fs::symlink(&source, native.join(name)).unwrap();
+        }
+        // The user replaced one of our links with their own directory.
+        fs::remove_file(native.join("replaced")).unwrap();
+        fs::create_dir_all(native.join("replaced")).unwrap();
+
+        sync_desired_targets(&store, &desired).unwrap();
+
+        assert!(fs::symlink_metadata(native.join("linked")).is_err());
+        assert!(native.join("replaced").is_dir());
+        for name in ["linked", "replaced"] {
+            assert!(fs::symlink_metadata(shared.join(name))
+                .unwrap()
+                .file_type()
+                .is_symlink());
+        }
+
+        central_repo::set_test_base_dir_override(None);
+    }
+
+    /// Kept copies land under `kept-copies/`, whatever the tool key looks
+    /// like, and never on top of an earlier one, dangling links included.
+    #[test]
+    fn kept_copies_stay_inside_kept_copies_and_never_collide() {
+        let _lock = central_repo::test_base_dir_lock();
+        let tmp = tempdir().unwrap();
+        let library = tmp.path().join("library");
+        central_repo::set_test_base_dir_override(Some(library.clone()));
+        let make_copy = |dir: &str| {
+            let path = tmp.path().join(dir).join("skill-a");
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("notes.md"), dir).unwrap();
+            path
+        };
+
+        // A CLI-created key with path syntax in it.
+        let first = make_copy("agent-1");
+        release_abandoned_target(&first, "copy", "../skills");
+        let kept_root = library.join("kept-copies").join("___skills");
+        assert_eq!(
+            fs::read_to_string(kept_root.join("skill-a/notes.md")).unwrap(),
+            "agent-1"
+        );
+        assert!(!library.join("skills").exists(), "escaped kept-copies/");
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tmp.path().join("gone"), kept_root.join("skill-a-2")).unwrap();
+        let second = make_copy("agent-2");
+        release_abandoned_target(&second, "copy", "../skills");
+        assert!(!second.exists(), "the second copy was not moved");
+        let landed = if cfg!(unix) { "skill-a-3" } else { "skill-a-2" };
+        assert_eq!(
+            fs::read_to_string(kept_root.join(landed).join("notes.md")).unwrap(),
+            "agent-2"
         );
 
         central_repo::set_test_base_dir_override(None);

@@ -2,7 +2,6 @@ export const SETTINGS_CATEGORIES = [
   "general",
   "agents",
   "library",
-  "backup",
   "network",
   "remote",
   "about",
@@ -13,7 +12,7 @@ export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
 export const DEFAULT_SETTINGS_CATEGORY: SettingsCategory = "general";
 
 /** The category a `/settings/:category` param names, or null if it names none. */
-export function resolveSettingsCategory(param: string | undefined): SettingsCategory | null {
+export function resolveSettingsCategory(param: string | undefined): null | SettingsCategory {
   return SETTINGS_CATEGORIES.find((category) => category === param) ?? null;
 }
 

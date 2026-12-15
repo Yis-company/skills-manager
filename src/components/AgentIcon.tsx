@@ -1,10 +1,19 @@
-import { useState, type ReactNode } from "react";
 import { Globe } from "lucide-react";
+import { type ReactNode, useState } from "react";
+
+import { useOptionalApp } from "../context/AppContext";
+import { agentIconNeedsDarkInvert, getAgentIconSrc } from "../lib/agentIcons";
 import { cn } from "../utils";
-import { getAgentIconSrc, agentIconNeedsDarkInvert } from "../lib/agentIcons";
 
 interface AgentIconProps {
   agentKey: string;
+  /**
+   * Icon key to render instead of `agentKey`. Optional — custom agents whose
+   * generated key has no matching bundled icon are resolved automatically
+   * from the app's tool list (see `ToolInfo.icon`), so most callers don't
+   * need to pass this explicitly. Only useful to force a specific icon.
+   */
+  iconOverride?: null | string;
   displayName?: string;
   className?: string;
   imageClassName?: string;
@@ -13,20 +22,27 @@ interface AgentIconProps {
 
 export function AgentIcon({
   agentKey,
+  iconOverride,
   displayName,
   className,
   imageClassName,
   fallback,
 }: AgentIconProps) {
-  const src = getAgentIconSrc(agentKey);
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const tools = useOptionalApp()?.tools;
+
+  const resolvedOverride =
+    iconOverride ?? tools?.find((tool) => tool.key === agentKey)?.icon ?? null;
+
+  const iconKey = resolvedOverride || agentKey;
+  const src = getAgentIconSrc(iconKey);
+  const [failedSrc, setFailedSrc] = useState<null | string>(null);
   const hasFailed = src === failedSrc;
 
   return (
     <span
       className={cn(
         "inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-border-subtle bg-surface",
-        className
+        className,
       )}
       title={displayName}
       aria-hidden="true"
@@ -38,13 +54,13 @@ export function AgentIcon({
           draggable={false}
           className={cn(
             "h-full w-full object-contain",
-            agentIconNeedsDarkInvert(agentKey) && "dark:invert",
-            imageClassName
+            agentIconNeedsDarkInvert(iconKey) && "dark:invert",
+            imageClassName,
           )}
           onError={() => setFailedSrc(src)}
         />
       ) : (
-        fallback ?? <Globe className="h-1/2 w-1/2 text-muted" />
+        (fallback ?? <Globe className="h-1/2 w-1/2 text-muted" />)
       )}
     </span>
   );

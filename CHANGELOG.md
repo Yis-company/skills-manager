@@ -1,5 +1,324 @@
 # Changelog
 
+## 1.50.0
+
+### Minor Changes
+
+- [#116](https://github.com/Yis-company/skills-manager/pull/116) [`3a9c812`](https://github.com/Yis-company/skills-manager/commit/3a9c8129d51f9aa38e6368b5e45e5aa3839764a2) Thanks [@ybtam](https://github.com/ybtam)! - Let coding agents set up a project through `skills-manager-cli mcp`, a local MCP server with three tools: discover a checkout's saved setup, apply it in one confirmed call, and inspect an earlier apply by its operation ID. A first setup is proposed before anything is written, a retry with the same operation ID returns the recorded result, and a lost reply is reported as outcome unknown instead of being run again. `skills-manager-cli mcp register --client claude|codex` adds the server to a client's config and keeps its other settings.
+
+- [#111](https://github.com/Yis-company/skills-manager/pull/111) [`460e389`](https://github.com/Yis-company/skills-manager/commit/460e389bc474844d171e92f0a1ab86261acefb46) Thanks [@ybtam](https://github.com/ybtam)! - Create a new skill straight into the library, from `skills create` in the CLI or the new Create tab on the Install page, and optionally add it to agents, a preset or a project on any host. A created skill has no source path, and `skills update --all` now skips local skills without one instead of reporting an error. Skill descriptions containing `---` are now read correctly.
+
+### Patch Changes
+
+- [#118](https://github.com/Yis-company/skills-manager/pull/118) [`5459296`](https://github.com/Yis-company/skills-manager/commit/545929677281cbfebf67cd80cb045991b8d10063) Thanks [@ybtam](https://github.com/ybtam)! - Update npm and Cargo dependencies to their latest releases, including Tauri 2.13, notify 9 and zip 9.9, and pin CI and the README to Node.js 26.14.0, Bun 1.4.5 and Rust 1.100.1.
+
+- [#117](https://github.com/Yis-company/skills-manager/pull/117) [`1359854`](https://github.com/Yis-company/skills-manager/commit/135985400d832dd1f8da9993c56a36145e970cc6) Thanks [@ybtam](https://github.com/ybtam)! - MCP inspect and `skills-manager-cli mcp register --client claude` now use `CLAUDE_CONFIG_DIR` when it is set, so they read and write the same `.claude.json` that Claude Code uses. Global instructions still go to `~/.claude`.
+
+- [#110](https://github.com/Yis-company/skills-manager/pull/110) [`e09adf8`](https://github.com/Yis-company/skills-manager/commit/e09adf88776e584bdde889a0b05b4d3c13f4c05f) Thanks [@ybtam](https://github.com/ybtam)! - Let the sidebar preset list grow with the window instead of a fixed three-row cap, and clamp skill descriptions in the agent matrix to two lines (full text on hover).
+
+- [#114](https://github.com/Yis-company/skills-manager/pull/114) [`322b0d7`](https://github.com/Yis-company/skills-manager/commit/322b0d7ca6f0622a1f4b8674b1866bea4efbee55) Thanks [@ybtam](https://github.com/ybtam)! - Keep keyboard focus inside project and Library dialogs, restore it on close, and move it with resource-tab selection. Let keyboard users choose tag suggestions and prevent duplicate project scans and tag renames while a request is pending.
+
+- [#115](https://github.com/Yis-company/skills-manager/pull/115) [`3f19494`](https://github.com/Yis-company/skills-manager/commit/3f19494d85df319125ed1597b556ab8c74cb16b1) Thanks [@ybtam](https://github.com/ybtam)! - Refresh npm and Cargo dependencies to their latest releases, including i18next 27 and react-i18next 18, and pin CI to Node.js 26.13.1.
+
+- [#112](https://github.com/Yis-company/skills-manager/pull/112) [`9561884`](https://github.com/Yis-company/skills-manager/commit/95618846321cfea5f89238b86f34720b320c22db) Thanks [@ybtam](https://github.com/ybtam)! - Clarify CLI and library compatibility checks and the limits of direct-file setup fallbacks.
+  
+  Preserve remote installer refusal diagnostics when the remote command closes its input before accepting a binary.
+
+- [#108](https://github.com/Yis-company/skills-manager/pull/108) [`1284156`](https://github.com/Yis-company/skills-manager/commit/1284156ac6e48e8d8e41af05d8aea550d4ed8567) Thanks [@ybtam](https://github.com/ybtam)! - Update app dependencies and build runtimes to their latest stable versions, including Tauri, Vite, Tailwind CSS, TypeScript, React and Node.js.
+
+## 1.49.0
+
+### Minor Changes
+
+- [#99](https://github.com/Yis-company/skills-manager/pull/99) [`f79baf8`](https://github.com/Yis-company/skills-manager/commit/f79baf8b1d9315e4a67301fbaa5be6b805b331db) Thanks [@ybtam](https://github.com/ybtam)! - Clarify preset and host scope, review every removal-producing preset switch, and compare Sync conflicts and edited copies before applying a reviewed choice. Improve keyboard inspection, confirmation dialogs, Library hierarchy, and recoverable agent-log errors.
+
+- [#105](https://github.com/Yis-company/skills-manager/pull/105) [`5e52a22`](https://github.com/Yis-company/skills-manager/commit/5e52a220def2e7ded71b9c343491758ade49086f) Thanks [@ybtam](https://github.com/ybtam)! - Run project updates and skill installations concurrently while keeping progress beside their original host and project. Keep work running across host switches, verify uncertain connection outcomes before retrying, restore unresolved results after restart, and coordinate safe cancellation and automatic quit.
+
+- [#103](https://github.com/Yis-company/skills-manager/pull/103) [`8f408ca`](https://github.com/Yis-company/skills-manager/commit/8f408ca5087734aeb69fa0165a5306459dcb4ed5) Thanks [@ybtam](https://github.com/ybtam)! - Unify Library and agent/project workspaces with persistent resource navigation and agent presence matrices. Stage target changes for an explicit review, preserve pending work across filtering, and make shared preset switches and project preset actions clear. Keep source and content inspection optional while preserving existing grid and list workflows.
+
+### Patch Changes
+
+- [#100](https://github.com/Yis-company/skills-manager/pull/100) [`e88f97a`](https://github.com/Yis-company/skills-manager/commit/e88f97a8c559638a85ed1cf49ce2e7bd0d6284ab) Thanks [@ybtam](https://github.com/ybtam)! - Confirm workspace skill removals, validate library relocation destinations, avoid false updates from unrelated monorepo commits, and fix Git URL and Markdown compatibility handling.
+
+## 1.48.0
+
+### Minor Changes
+
+- [#86](https://github.com/Yis-company/skills-manager/pull/86) [`8353be3`](https://github.com/Yis-company/skills-manager/commit/8353be3c0258318ad4f9cb367386bc834ea93201) Thanks [@ybtam](https://github.com/ybtam)! - Presets and their per-agent toggles merge field by field (release 2). A rename
+  on one host and an icon change on another both survive. When two hosts change
+  the same field, the newer change wins and the Sync history names what it
+  replaced. Deleting a preset loses to another host editing it or switching to
+  it, and taking a skill out of a preset loses to another host changing its
+  toggles. Two hosts adding a preset with the same name keep both: one becomes
+  "Name (2)" and waits in Needs review, where you can keep both, combine them or
+  keep one. Pulling such a pair no longer fails on the duplicate name.
+
+- [#86](https://github.com/Yis-company/skills-manager/pull/86) [`9db8c3b`](https://github.com/Yis-company/skills-manager/commit/9db8c3b3751ab1297b78ed5c372b37f06fdfd91e) Thanks [@ybtam](https://github.com/ybtam)! - Instruction and MCP conflicts no longer stop a sync (release 2). When two hosts
+  change the same instruction bundle or MCP, Sync keeps this host's version and
+  records the conflict in its history, so every host lists it in Needs review
+  and in the Library, named by host. Any desktop app can resolve it, and every
+  host applies the choice on its next sync. A choice no longer expires when
+  another host syncs in the meantime.
+
+- [#86](https://github.com/Yis-company/skills-manager/pull/86) [`83d7a0a`](https://github.com/Yis-company/skills-manager/commit/83d7a0a4ced43ca44ed59b0597a7ab2e89321226) Thanks [@ybtam](https://github.com/ybtam)! - Sync format 3 (release 2; every device needs this release before any of them
+  writes it). The active preset is shared: a click on a preset in the global
+  workspace or the tray switches it on every host, and each host puts exactly that
+  preset's skills on its own agents, removing the rest, including skills added
+  directly. The first switch shows what it removes. Toggles store only the
+  choices you set (a missing toggle means on), and adding or removing a skill
+  directly no longer changes them. Creating a preset doesn't activate it, the
+  active preset can't be deleted, and "Default" has one fixed id everywhere. A
+  host that joins takes Sync's active preset.
+
+- [#86](https://github.com/Yis-company/skills-manager/pull/86) [`037ab52`](https://github.com/Yis-company/skills-manager/commit/037ab52c5b52b06a70f0185124abc3ad882c3d85) Thanks [@ybtam](https://github.com/ybtam)! - Custom agents are shared by Sync (release 2). An agent added on one host
+  appears on every host, with its folder kept relative to home. It counts as
+  installed only where that folder's parent exists. A folder outside home stays
+  this host's own path, and editing an agent's path sets it for this host only,
+  with Reset going back to the shared one. A host's custom agents from before
+  join Sync on its first pull, and Join matches agents by key, with Sync's
+  definition winning.
+
+### Patch Changes
+
+- [#95](https://github.com/Yis-company/skills-manager/pull/95) [`e53c2ff`](https://github.com/Yis-company/skills-manager/commit/e53c2ff202b54a9092f447871e624f1db9fb09c2) Thanks [@ybtam](https://github.com/ybtam)! - Sync on Windows no longer stops with "Nothing to commit". Git there converts line
+  endings, so a file rewritten with the same content looked changed until it was
+  staged.
+
+## 1.47.0
+
+### Minor Changes
+
+- [#77](https://github.com/Yis-company/skills-manager/pull/77) [`132964d`](https://github.com/Yis-company/skills-manager/commit/132964d6da8ab919342971c355f731e2c3193c3c) Thanks [@ybtam](https://github.com/ybtam)! - Connecting to a host with an older CLI now installs the matching one without a click, and
+  the first start after an app update installs it on every host that has one. A newer host
+  asks you to update the app instead of being downgraded, and an older Agents Manager on the
+  host must be updated first. Hosts that could not be reached show "Update pending". The
+  install keeps the current and previous CLI versions, and also works on a host with no CLI.
+
+- [#79](https://github.com/Yis-company/skills-manager/pull/79) [`f79c242`](https://github.com/Yis-company/skills-manager/commit/f79c24291dbc8f489a720e3c57143227ff0709be) Thanks [@ybtam](https://github.com/ybtam)! - A failed switch to another Host now keeps you on the Host you came from, with the
+  error and Retry. A dropped connection, or a Host that stops answering for 30 seconds,
+  reconnects quietly for about 30 seconds before it shows Reconnect. The Host switcher
+  stays usable while connecting, so you can cancel or pick another Host. Editing the
+  active Host reconnects it with the new details, and switching while skill installs
+  are unfinished asks whether to wait for them or cancel them.
+
+- [#78](https://github.com/Yis-company/skills-manager/pull/78) [`377082a`](https://github.com/Yis-company/skills-manager/commit/377082ab26e565f1229428192fcbc0195ad1e72b) Thanks [@ybtam](https://github.com/ybtam)! - The CLI gets a `sync` command group: `sync now`, `sync status`, `sync history`,
+  `sync restore`, `sync pause`, `sync resume`, `sync conflicts` and
+  `sync resolve <skill> --keep <host>|--both`. `sync now` exits 1 with the reason
+  when it can't sync, and `sync status` reports the state, the reason, conflicts,
+  edited agent copies, the last sync, the version and the Sync format. The old
+  `git` commands keep working and point to their `sync` names. The app runs the
+  same commands over its SSH session to a host.
+
+- [#72](https://github.com/Yis-company/skills-manager/pull/72) [`971b6af`](https://github.com/Yis-company/skills-manager/commit/971b6af7db85be350dcb40051f5ced332211d61e) Thanks [@ybtam](https://github.com/ybtam)! - Conflicts no longer stop a device from syncing. Automatic backup keeps merging
+  when another device changes a skill that is waiting for your decision: the skill
+  keeps your version and the conflict moves to the newest remote version. A skill
+  flagged on two devices with different versions is flagged again instead of
+  failing the sync. The CLI's `git pull` now finishes or rolls back an interrupted
+  sync first, as the app does at startup.
+
+- [#78](https://github.com/Yis-company/skills-manager/pull/78) [`7332b9c`](https://github.com/Yis-company/skills-manager/commit/7332b9c2f371a0bbef5226705b3b5cfb7c01442b) Thanks [@ybtam](https://github.com/ybtam)! - A skill copy you edited in an agent's folder is never overwritten or removed
+  automatically, not even by a preset switch. When Sync changes that skill, the
+  copy is flagged "Edited here" instead. "Use Sync version" moves your edit to a
+  backup folder and puts the library version back; "Keep my edit" leaves the copy
+  alone until the skill changes again. Edits are spotted by file times, and
+  Python caches don't count.
+
+- [#72](https://github.com/Yis-company/skills-manager/pull/72) [`accb882`](https://github.com/Yis-company/skills-manager/commit/accb882c36622d2179057934740ddad4d60e64e5) Thanks [@ybtam](https://github.com/ybtam)! - Backup stops with "Update required" when another device has synced with a newer
+  version of the app, instead of merging the newer data with older rules. The
+  "Skill-aware sync merge" setting is removed: every device now always uses the
+  skill-aware merge, because the legacy line merge made other devices block.
+
+- [#72](https://github.com/Yis-company/skills-manager/pull/72) [`ca6de2d`](https://github.com/Yis-company/skills-manager/commit/ca6de2d6b3be730475ea3173780099f127f0d5e7) Thanks [@ybtam](https://github.com/ybtam)! - Backups no longer create `sm-v-*` snapshot tags. The Backup history now lists
+  every commit, newest first, with the device that made it, and any of them can be
+  restored. Syncing, resolving a conflict or restoring commits the current state
+  first, so it stays in the history. Existing snapshot tags are kept and still
+  restore. The CLI's `git versions` prints the same history, `git restore` accepts
+  a commit from it, and `git commit` reports the commit instead of a tag.
+
+- [#78](https://github.com/Yis-company/skills-manager/pull/78) [`1184a4b`](https://github.com/Yis-company/skills-manager/commit/1184a4b36caf4e72f62e628946a246dd65067139) Thanks [@ybtam](https://github.com/ybtam)! - Deployed instructions and MCP servers now follow library changes after a sync
+  and at startup. An update that applies cleanly happens on its own; one that
+  meets edits made on this device waits for review and is recorded in the
+  activity log. Which items are deployed still stays per device. Fixes updating an
+  MCP deployment that has no per-target override, which failed with "overrideConfig
+  may contain only server fields".
+
+- [#78](https://github.com/Yis-company/skills-manager/pull/78) [`52a9a5f`](https://github.com/Yis-company/skills-manager/commit/52a9a5f74d25d58a1755314be3eb4a1bbc1c89a6) Thanks [@ybtam](https://github.com/ybtam)! - Connecting to an existing backup now joins it instead of replacing your library.
+  Items match by name: where both sides have one, the shared version wins, and
+  items only this device has are added for everyone. A full copy of your library
+  and database from before joining is kept under `pre-sync-<date>`, and "Undo
+  join" restores it. The CLI gets `sync join <url>` (shows the review list and
+  asks first), `sync undo-join` and `sync leave`; leaving keeps your library and
+  the skills on your agents. "Fix Sync Setup" joins again instead of re-cloning.
+
+- [#72](https://github.com/Yis-company/skills-manager/pull/72) [`162b9af`](https://github.com/Yis-company/skills-manager/commit/162b9af1024779e98025ba7eb41f9b33fa190dfe) Thanks [@ybtam](https://github.com/ybtam)! - Automatic sync now also pulls every 5 minutes when nothing changed on this
+  device, so other devices' changes arrive without a local edit. Local changes
+  still go out 2 minutes after the last edit. The sync summary now says whether
+  each skill was added, changed or removed, covers presets, and is sent with the
+  automatic sync's event.
+
+- [#72](https://github.com/Yis-company/skills-manager/pull/72) [`c66052a`](https://github.com/Yis-company/skills-manager/commit/c66052ab029888ad8b54a3fc4cfae32f71ef4e5b) Thanks [@ybtam](https://github.com/ybtam)! - After a sync brings changes, and at startup, the active preset is applied to
+  your agents again. Skills another device added to the preset are deployed, and
+  skills that left the preset or the library are removed from your agents, links
+  and copies alike. Renamed skills move to their new folder name. Skills you added
+  directly to an agent stay. Each change is recorded in the activity log.
+
+- [#78](https://github.com/Yis-company/skills-manager/pull/78) [`8883703`](https://github.com/Yis-company/skills-manager/commit/88837035c862a5d378cf408b76e162496bb4d8f3) Thanks [@ybtam](https://github.com/ybtam)! - The Backup page becomes Sync. On the left: Overview, Needs review and every
+  host, with "Add host" at the bottom; on the right, the selection. Overview shows
+  each host's Sync state and the latest changes. Needs review lists skills changed
+  on two hosts, with choices named by host. Each host shows its agent log (with
+  "Use Sync version" and "Keep my edit" for copies edited there), its changes with
+  Restore, and its details: automatic sync, access, the copy from before joining
+  with Undo join and Delete backup, and Remove host. Adding a host runs as a live
+  log, with the key paste and the join review inline. A one-time notice explains
+  that Backup is now Sync. The Git settings move from Settings to This host's
+  details.
+
+- [#78](https://github.com/Yis-company/skills-manager/pull/78) [`e9586b5`](https://github.com/Yis-company/skills-manager/commit/e9586b56f9a4bc106887899a43447419b26f3032) Thanks [@ybtam](https://github.com/ybtam)! - SSH hosts can join Sync on their own access. The host creates its own deploy key
+  (the private key never leaves it); the app registers it with GitHub using your
+  sign-in, or shows it to paste under the repository's Deploy keys. The host
+  trusts only GitHub's published host keys and falls back to port 443 when port 22
+  is blocked. Joining installs a systemd timer that syncs the host every 5
+  minutes, warning when linger is off. Removing a host asks "Also remove from
+  Sync", checked by default, which deletes its key on GitHub at once. The app
+  checks every host's Sync at startup and on the Hosts screen and says when one is
+  stuck. Skill auto-update is now on by default in the desktop app.
+
+- [#82](https://github.com/Yis-company/skills-manager/pull/82) [`881ed11`](https://github.com/Yis-company/skills-manager/commit/881ed11551f80685c1d9eb7cc8922e8563240cf3) Thanks [@ybtam](https://github.com/ybtam)! - Use one set of words across the app. Putting a skill on an agent is now "Add to agent", and a
+  skill is "On agent" or "Not on agent". Settings asks "How skills are added to agents" with Link
+  or Copy. Project copies read Up to date, Update available, Edited here or Both changed on every
+  screen. A machine is a "Host": the Hosts screen, the host switcher and "This host".
+
+### Patch Changes
+
+- [#90](https://github.com/Yis-company/skills-manager/pull/90) [`5b166e3`](https://github.com/Yis-company/skills-manager/commit/5b166e3742ad4f29359c437ad4df74cdf20c3e1d) Thanks [@ybtam](https://github.com/ybtam)! - A skill conflict pulled by another host now offers that host's own version.
+  Before, if that host had unsynced work, the conflict offered the kept version
+  twice, and its choices were named after the wrong host.
+
+## 1.46.0
+
+### Minor Changes
+
+- [#71](https://github.com/Yis-company/skills-manager/pull/71) [`7afee90`](https://github.com/Yis-company/skills-manager/commit/7afee907fdfa0e9fd8a420d147f626c4e83b0f83) Thanks [@ybtam](https://github.com/ybtam)! - Install the generic, Claude or Codex copy of a skill instead of an arbitrary provider
+  variant such as Kiro. Queue several Market installs without blocking the tab or
+  losing them on navigation. The skill detail opens as a right-side drawer that
+  closes with Escape, a labelled Close button or a click outside, and lets you add
+  the skill to any preset.
+
+- Integrate upstream 1.40.2 and 1.40.3: startup rebuilds empty sync metadata from an
+  intact database, git backups avoid the reftable format, the CLI bridge retries a
+  brief Windows sharing violation, and the update check ignores installed
+  dependencies. Presets gain an editable description shown on hover, the CLI gains
+  `agents add-custom`, and the UI fixes dark-theme diffs, overflowed agent toggles,
+  and Windows path separators.
+
+### Patch Changes
+
+- [#68](https://github.com/Yis-company/skills-manager/pull/68) [`40a068f`](https://github.com/Yis-company/skills-manager/commit/40a068f60402e85ab045fd445747c9fab5982be2) Thanks [@ybtam](https://github.com/ybtam)! - Stop retrying a failed local skill scan in a loop, and open Install Skills directly on the tab in its link.
+
+## 1.45.0
+
+### Minor Changes
+
+- [#62](https://github.com/Yis-company/skills-manager/pull/62) [`13965a7`](https://github.com/Yis-company/skills-manager/commit/13965a7d26f6759fb42194d6bc2326e918a169b7) Thanks [@ybtam](https://github.com/ybtam)! - Add bulk installation from the skills catalog and make project and global workspace bulk removal easier to find, with scoped confirmations and partial-failure recovery.
+
+- [#56](https://github.com/Yis-company/skills-manager/pull/56) [`e89f890`](https://github.com/Yis-company/skills-manager/commit/e89f890dfcf93d0cc8790f04760d160374d79d68) Thanks [@ybtam](https://github.com/ybtam)! - Show instruction workspace files as a collapsible folder tree.
+
+- [#56](https://github.com/Yis-company/skills-manager/pull/56) [`8f718ee`](https://github.com/Yis-company/skills-manager/commit/8f718eefc2d228d1ca96b55e5b4b47650d793d04) Thanks [@ybtam](https://github.com/ybtam)! - Edit instruction files with a Tiptap rich editor. Files the editor would reformat open in source mode, and unchanged files are never rewritten.
+
+- [#56](https://github.com/Yis-company/skills-manager/pull/56) [`28689e2`](https://github.com/Yis-company/skills-manager/commit/28689e2c21d60a27545abd4d981764335b92fb37) Thanks [@ybtam](https://github.com/ybtam)! - Show each git worktree of a project as its own tab in Instructions, and stop listing nested worktrees' files as project instructions.
+
+- [#63](https://github.com/Yis-company/skills-manager/pull/63) [`23f1a50`](https://github.com/Yis-company/skills-manager/commit/23f1a5025a1edd89ff0a84a77a9446e71d6454b5) Thanks [@ybtam](https://github.com/ybtam)! - Offer to remove the skill links left in project folders that agents no longer read, keeping links and folders that are not the app's.
+
+- [#63](https://github.com/Yis-company/skills-manager/pull/63) [`aab3187`](https://github.com/Yis-company/skills-manager/commit/aab3187e3b0c75bb190773e69c32ef1179ffa345) Thanks [@ybtam](https://github.com/ybtam)! - Deploy skills to the shared .agents/skills folder for agents that read it by default, instead of linking them into each agent's own folder. Agents sharing the folder now switch a skill on or off together.
+
+### Patch Changes
+
+- [#63](https://github.com/Yis-company/skills-manager/pull/63) [`e4c7b14`](https://github.com/Yis-company/skills-manager/commit/e4c7b14bc8e48ac0f65543f4f4f5b3c52af597e7) Thanks [@ybtam](https://github.com/ybtam)! - Keep project agent selections and per-skill overrides attached to their skills folder when agents move between folders.
+
+- [#63](https://github.com/Yis-company/skills-manager/pull/63) [`260709e`](https://github.com/Yis-company/skills-manager/commit/260709e0a84c5f2d76b98a82ed03fbc4c4de6a44) Thanks [@ybtam](https://github.com/ybtam)! - Correct skill paths for Antigravity, TRAE CN and Cortex Code, and discover skills in Kilo's, Windsurf's and Xum's current folders.
+
+- [#56](https://github.com/Yis-company/skills-manager/pull/56) [`c643e06`](https://github.com/Yis-company/skills-manager/commit/c643e068e38b0ef323dce5a2f05a9e4c0ef3c15a) Thanks [@ybtam](https://github.com/ybtam)! - Mark the MCPs tab as alpha.
+
+## 1.44.0
+
+### Minor Changes
+
+- [#55](https://github.com/Yis-company/skills-manager/pull/55) [`cc50d80`](https://github.com/Yis-company/skills-manager/commit/cc50d807e5f31508d8299c812391a2f437199dc8) Thanks [@ybtam](https://github.com/ybtam)! - Add a project Git workflow to review and commit selected files, push a branch, and create or open a GitHub pull request on the project's host.
+
+### Patch Changes
+
+- [#52](https://github.com/Yis-company/skills-manager/pull/52) [`6fe2e31`](https://github.com/Yis-company/skills-manager/commit/6fe2e3133e621653a2fec913c304ee61b2f3705e) Thanks [@ybtam](https://github.com/ybtam)! - Fix macOS release builds, which failed to sign since v1.41.0, so macOS downloads and in-app updates are published again.
+
+## 1.43.0
+
+### Minor Changes
+
+- [#48](https://github.com/Yis-company/skills-manager/pull/48) [`038536d`](https://github.com/Yis-company/skills-manager/commit/038536dcdb4db38f0a9984715c929efac44b22d5) Thanks [@ybtam](https://github.com/ybtam)! - Expand the app into Agents Manager with instruction bundles and MCP configuration alongside skills, using the existing project and SSH workspaces. Add reviewed deployments, external credential references, CLI operations and backup conflict handling while retaining existing application identity and paths.
+
+- [#50](https://github.com/Yis-company/skills-manager/pull/50) [`a8690fe`](https://github.com/Yis-company/skills-manager/commit/a8690fe76b7ab4e0dcdd75098ea232c8df12e2e2) Thanks [@ybtam](https://github.com/ybtam)! - Add an Update CLI action for every saved remote host and show when its CLI already matches the app version.
+
+### Patch Changes
+
+- [#51](https://github.com/Yis-company/skills-manager/pull/51) [`5f14e35`](https://github.com/Yis-company/skills-manager/commit/5f14e35f6583ee30777235e061d92bdeb2a4ca4f) Thanks [@ybtam](https://github.com/ybtam)! - Add Update All from Library to project workspaces while preserving locally changed skill copies. Persist global agent skill removals across restarts and report removal failures accurately.
+
+## 1.42.0
+
+### Minor Changes
+
+- [#46](https://github.com/Yis-company/skills-manager/pull/46) [`57949ce`](https://github.com/Yis-company/skills-manager/commit/57949ce1d5ec2b261b5138f7cfc440f5b82d566a) Thanks [@ybtam](https://github.com/ybtam)! - Install a matching remote connection CLI over SSH when its version differs from the desktop app, then reconnect. Desktop update checks and downloads now use the Yis-company fork.
+
+## 1.41.0
+
+### Minor Changes
+
+- [#1](https://github.com/Yis-company/skills-manager/pull/1) [`d4f2cd8`](https://github.com/Yis-company/skills-manager/commit/d4f2cd8edb84b7ebb7c8e27f9757e786775d086a) Thanks [@ybtam](https://github.com/ybtam)! - Group the Library by tag, source or agent, sort it by name, recent changes or update status, and filter by agent or update state. Unmanaged skills in an agent's global folder can now be deleted even when their content matches a library skill. Adds remote hosts: manage skills on another machine running Skills Manager over `ssh`, with no daemon, open port or stored credentials.
+
+- [#2](https://github.com/Yis-company/skills-manager/pull/2) [`e0713b9`](https://github.com/Yis-company/skills-manager/commit/e0713b9d17a1005d5a4872743cf98782f167622d) Thanks [@ybtam](https://github.com/ybtam)! - Choose which agents each project uses. New skills added to the project go only to those agents. Changing the list previews what will be added, removed or skipped, then applies it to every skill except ones whose agents were set by hand, which can rejoin with "Use project agents".
+
+- [#3](https://github.com/Yis-company/skills-manager/pull/3) [`a0913ed`](https://github.com/Yis-company/skills-manager/commit/a0913edcd0b0c0c2a40d867778e6d0fadfa45c3d) Thanks [@ybtam](https://github.com/ybtam)! - Add a vendored copy mode for projects. Skill files are copied into `<project>/.agents/skills` and committed with the repo, and every other agent gets a relative symlink to that copy, so a fresh clone works on any machine without the library. Existing link-mode projects can be converted, with a preview first. On Windows, the agent links need Developer Mode or the symlink privilege.
+
+- [#4](https://github.com/Yis-company/skills-manager/pull/4) [`b0de590`](https://github.com/Yis-company/skills-manager/commit/b0de59033208ba35a547eb63654edbe6b78d51b9) Thanks [@ybtam](https://github.com/ybtam)! - Switch a project between "Linked to library" and "Vendored copy" from its new Settings button or in the Add Project dialog. Converting shows what will be copied, relinked or kept, and the `.agents/skills` group stays locked on for skills that have a vendored copy.
+
+- [#6](https://github.com/Yis-company/skills-manager/pull/6) [`fddf380`](https://github.com/Yis-company/skills-manager/commit/fddf380c652cf0bf063807b922fb4c5bab661da1) Thanks [@ybtam](https://github.com/ybtam)! - Settings now has a category sidebar (General, Agents, Library & Sync, Git Backup, Network, Remote Hosts, About) and shows one category at a time. Each category has its own URL, and switching categories keeps anything you've half typed.
+
+- [#7](https://github.com/Yis-company/skills-manager/pull/7) [`5116add`](https://github.com/Yis-company/skills-manager/commit/5116adde332d7e9ea7b678e0d0ce560d20b16f77) Thanks [@ybtam](https://github.com/ybtam)! - Add a Default Mode for New Projects setting under Settings → Library & Sync (Linked to library or Vendored copy). Existing projects keep their own mode.
+
+- [#8](https://github.com/Yis-company/skills-manager/pull/8) [`f03b97d`](https://github.com/Yis-company/skills-manager/commit/f03b97deeb514a38641013d50f63961f329a60f7) Thanks [@ybtam](https://github.com/ybtam)! - Show who created each skill in the Library, with a GitHub avatar and `@owner` (or the SKILL.md `author`, else "Local"). The Library can group and filter by creator, and search matches it.
+
+- [#9](https://github.com/Yis-company/skills-manager/pull/9) [`1c22f12`](https://github.com/Yis-company/skills-manager/commit/1c22f12e7e0ef905dd4e06ea48eb69e2c30cb204) Thanks [@ybtam](https://github.com/ybtam)! - Show each skill's creator in the Add Skills picker, project and global workspace views, and on remote host rows.
+
+- [#10](https://github.com/Yis-company/skills-manager/pull/10) [`e39f5d4`](https://github.com/Yis-company/skills-manager/commit/e39f5d4eb8c95ba2d414282e7bc8dedd00174883) Thanks [@ybtam](https://github.com/ybtam)! - Replace the Library's four rows of filter pills with a single Filter popover that has searchable Source, Creator, Tag, Agent and Update status lists and live counts. Active filters show as removable chips under the toolbar, and Group by is now a dropdown.
+
+- [#14](https://github.com/Yis-company/skills-manager/pull/14) [`8e49a92`](https://github.com/Yis-company/skills-manager/commit/8e49a928bc177c95cb88679d41fe06de449e6117) Thanks [@ybtam](https://github.com/ybtam)! - Add `skills-manager-cli serve --stdio`, which runs the app's commands on a remote machine over a single `ssh` connection. Both sides must run the same version.
+
+- [#15](https://github.com/Yis-company/skills-manager/pull/15) [`90cff28`](https://github.com/Yis-company/skills-manager/commit/90cff28573017049603b1f5703454e385f6f74a9) Thanks [@ybtam](https://github.com/ybtam)! - Add a host switcher under the sidebar logo that moves the whole app between this computer and a remote host. The library, installs, presets, workspaces, projects and settings then act on that host, while backup, updates and window settings stay local. A banner shows which machine you're changing and offers Reconnect if the link drops.
+
+- [#16](https://github.com/Yis-company/skills-manager/pull/16) [`97a565c`](https://github.com/Yis-company/skills-manager/commit/97a565c4ca1e36a143dd45ae310fb1a12cfb2e4e) Thanks [@ybtam](https://github.com/ybtam)! - When a remote host is active, every path field opens a folder browser for that host instead of being disabled. The library's Open Folder becomes Copy Path.
+
+- [#17](https://github.com/Yis-company/skills-manager/pull/17) [`64d35bb`](https://github.com/Yis-company/skills-manager/commit/64d35bb1b92ac7568e7d2aea99aae86067d04031) Thanks [@ybtam](https://github.com/ybtam)! - Remove the separate remote host page now that the whole app can switch hosts. Check in Remote Hosts settings now runs the same handshake as connecting, so compatible means the exact same version.
+
+- [#18](https://github.com/Yis-company/skills-manager/pull/18) [`61f4570`](https://github.com/Yis-company/skills-manager/commit/61f457089aeca6a993af28c4846d9c72c02eeeb4) Thanks [@ybtam](https://github.com/ybtam)! - Drop the Simplified and Traditional Chinese interface, and point update checks, the in-app updater and GitHub links at this fork instead of upstream.
+
+### Patch Changes
+
+- [#24](https://github.com/Yis-company/skills-manager/pull/24) [`a8e0157`](https://github.com/Yis-company/skills-manager/commit/a8e01574f2cd5702e3b2e7cb77dbea7e98418d9b) Thanks [@ybtam](https://github.com/ybtam)! - Sign updates with this fork's own updater key. Builds from 1.41.0 onward only install updates published by this fork.
+
+- [#5](https://github.com/Yis-company/skills-manager/pull/5) [`943792b`](https://github.com/Yis-company/skills-manager/commit/943792b00eba4e6e0e2520422a2bf9279d0ee3b6) Thanks [@ybtam](https://github.com/ybtam)! - Split the Settings page into one component per section. No visible change.
+
+- [#11](https://github.com/Yis-company/skills-manager/pull/11) [`644a7ff`](https://github.com/Yis-company/skills-manager/commit/644a7ffea0acafa25b42d51d8a033c8555929ade) Thanks [@ybtam](https://github.com/ybtam)! - Move tool, sync, scan, preset and settings commands behind a host context so they can run outside the desktop app. No behaviour change.
+
+- [#12](https://github.com/Yis-company/skills-manager/pull/12) [`699b44b`](https://github.com/Yis-company/skills-manager/commit/699b44b5a881ce8e0bb3907fdfa4d85e3a52ab8d) Thanks [@ybtam](https://github.com/ybtam)! - Move skill and global workspace commands behind the host context, including install progress, cancellation and file-change events. No behaviour change.
+
+- [#13](https://github.com/Yis-company/skills-manager/pull/13) [`b7250f3`](https://github.com/Yis-company/skills-manager/commit/b7250f30f90923efb7c9c548b2a161bc7f59083a) Thanks [@ybtam](https://github.com/ybtam)! - Move project commands behind the host context and add a `list_directory` command for browsing a host's folders.
+
+- [#30](https://github.com/Yis-company/skills-manager/pull/30) [`7a5bc3e`](https://github.com/Yis-company/skills-manager/commit/7a5bc3ea0d78e99af11aba3104563e56d6d09ca1) Thanks [@ybtam](https://github.com/ybtam)! - Move in-app routing to TanStack Router so route paths and parameters are type-checked. Unknown addresses now open the dashboard instead of a blank window.
+
+- [#43](https://github.com/Yis-company/skills-manager/pull/43) [`90ba19f`](https://github.com/Yis-company/skills-manager/commit/90ba19fa59a91edcc75d526eeb54a73173be5fdc) Thanks [@ybtam](https://github.com/ybtam)! - Use TanStack Query for shared app data and project skills so background refreshes preserve loaded content. Keep confirmed deletions and cached data isolated to their originating host.
+
+- Integrate upstream fixes for deployment ownership checks, shared agent deployments,
+  nested skill imports, CLI dry-run conflict detection, and library relocation while
+  preserving the fork's remote host support and release workflow.
+
 ## [1.40.0] - 2026-09-17
 
 ### Release Overview

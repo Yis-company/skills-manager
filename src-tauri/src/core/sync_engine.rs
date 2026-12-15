@@ -150,7 +150,7 @@ impl ReplacePolicy<'_> {
         }
     }
 
-    fn describe(&self) -> &'static str {
+    pub(crate) fn describe(&self) -> &'static str {
         match self {
             ReplacePolicy::NoClobber => "is not managed by Skills Manager",
             ReplacePolicy::Recorded { .. } => "does not match its recorded deployment",
@@ -258,7 +258,7 @@ pub fn classify_target(target: &Path, source: Option<&Path>) -> Result<TargetSta
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncMode {
     Symlink,
     Copy,
@@ -273,13 +273,34 @@ impl SyncMode {
     }
 }
 
-pub fn sync_mode_for_tool(_tool_key: &str, configured_mode: Option<&str>) -> SyncMode {
+/// The mode the `sync_mode` setting asks for, before any agent's exception.
+pub fn configured_sync_mode(configured_mode: Option<&str>) -> SyncMode {
     match configured_mode {
         Some("copy") => SyncMode::Copy,
         Some("symlink") => SyncMode::Symlink,
         _ => SyncMode::Symlink,
     }
 }
+
+/// The mode for an agent's global skills directory.
+pub fn sync_mode_for_tool(tool_key: &str, configured_mode: Option<&str>) -> SyncMode {
+    sync_mode_for_tool_on(tool_key, configured_mode, cfg!(windows))
+}
+
+fn sync_mode_for_tool_on(tool_key: &str, configured_mode: Option<&str>, windows: bool) -> SyncMode {
+    // Without Developer Mode a Windows link falls back to a directory junction
+    // (see `sync_skill`), and Antigravity skips junctions, so it would see none
+    // of its skills (#653). It gets copies on Windows whatever the setting.
+    if windows && tool_key == ANTIGRAVITY {
+        return SyncMode::Copy;
+    }
+    configured_sync_mode(configured_mode)
+}
+
+/// Antigravity's agent key. Besides the Windows rule above, it does not load
+/// a project skill that links outside the workspace (#653), which the
+/// project deployment code accounts for.
+pub const ANTIGRAVITY: &str = "antigravity";
 
 pub fn target_dir_name(central_path: &Path, skill_name: &str) -> String {
     central_path
@@ -385,6 +406,21 @@ pub fn sync_skill(
             Ok(SyncMode::Copy)
         }
     }
+}
+
+/// Whether a file in a copy-mode deployment is newer than its deploy time:
+/// the copy was edited in the agent folder ("Edited here", SID-99). File
+/// times only, no hashing. Generated caches such as `__pycache__` don't
+/// count, and neither do folder times, which those caches bump.
+pub fn copy_edited_since(target: &Path, deployed_at_ms: i64) -> bool {
+    walkdir::WalkDir::new(target)
+        .into_iter()
+        .filter_entry(|e| !super::content_hash::is_ignored(&e.file_name().to_string_lossy()))
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| e.metadata().ok()?.modified().ok())
+        .filter_map(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .any(|since_epoch| since_epoch.as_millis() as i64 > deployed_at_ms)
 }
 
 /// Decide whether the existing target is already in the desired state.
@@ -495,6 +531,30 @@ pub fn remove_recorded_target(target: &Path, recorded_mode: &str) -> Result<bool
     }
     remove_classified_target(target, state)?;
     Ok(true)
+}
+
+/// Row-driven removal for cleanup paths: remove only while the disk still
+/// matches the record, and report a preserved replacement instead of falling
+/// back to [`remove_target`]. Every caller that deletes what a `skill_targets`
+/// row points at should go through here (or [`remove_recorded_target`]) — a
+/// row is a statement about the past, never proof that whatever is on disk is
+/// ours (#363 expectation 5, #435).
+pub fn remove_recorded_target_or_warn(target: &Path, recorded_mode: &str) -> bool {
+    match remove_recorded_target(target, recorded_mode) {
+        Ok(true) => true,
+        Ok(false) => {
+            log::warn!(
+                "Preserving {}: no longer matches its recorded {recorded_mode} deployment; \
+                 removing the record only",
+                target.display()
+            );
+            false
+        }
+        Err(e) => {
+            log::warn!("Failed to remove sync target {}: {e}", target.display());
+            false
+        }
+    }
 }
 
 /// Whether what is at `target` is still consistent with a deployment recorded
@@ -723,6 +783,26 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
+    #[test]
+    fn copy_edits_count_but_generated_caches_do_not() {
+        let tmp = tempdir().unwrap();
+        let copy = tmp.path().join("skill");
+        fs::create_dir_all(&copy).unwrap();
+        fs::write(copy.join("SKILL.md"), "v1").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let deployed_at = chrono::Utc::now().timestamp_millis();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        // Running the skill's Python scripts is not an edit.
+        fs::create_dir_all(copy.join("__pycache__")).unwrap();
+        fs::write(copy.join("__pycache__/run.cpython-312.pyc"), "c").unwrap();
+        fs::write(copy.join("run.pyc"), "c").unwrap();
+        assert!(!copy_edited_since(&copy, deployed_at));
+
+        fs::write(copy.join("SKILL.md"), "edited here").unwrap();
+        assert!(copy_edited_since(&copy, deployed_at));
+    }
+
     // ── sync_mode_for_tool ──
 
     #[test]
@@ -767,6 +847,34 @@ mod tests {
             sync_mode_for_tool("claude-code", Some("invalid")),
             SyncMode::Symlink
         ));
+    }
+
+    /// #653: Antigravity gets copies on Windows whatever the setting; other
+    /// agents, and Antigravity elsewhere, follow the setting.
+    #[test]
+    fn antigravity_gets_copies_on_windows_only() {
+        for configured in [None, Some("symlink"), Some("copy")] {
+            assert_eq!(
+                sync_mode_for_tool_on("antigravity", configured, true),
+                SyncMode::Copy
+            );
+        }
+        assert_eq!(
+            sync_mode_for_tool_on("antigravity", None, false),
+            SyncMode::Symlink
+        );
+        assert_eq!(
+            sync_mode_for_tool_on("antigravity", Some("copy"), false),
+            SyncMode::Copy
+        );
+        assert_eq!(
+            sync_mode_for_tool_on("cursor", None, true),
+            SyncMode::Symlink
+        );
+        assert_eq!(
+            sync_mode_for_tool_on("cursor", Some("copy"), true),
+            SyncMode::Copy
+        );
     }
 
     #[test]

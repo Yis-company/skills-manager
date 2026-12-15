@@ -1,0 +1,31 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "sortImports": {},
+  "sortTailwindcss": { "config": "./tailwind.config.js" },
+  "ignorePatterns": [
+    "**/*.md",
+    "**/*.toml",
+    "bun.lock",
+    "public/**",
+    "reference/**",
+    "src-tauri/target/**",
+    "src-tauri/gen/**",
+    "e2e/test-results",
+    "e2e/playwright-report",
+    ".agent/**",
+    ".agents/**",
+    ".claude/**",
+    ".codex/**",
+    ".continue/**",
+    ".cursor/**",
+    ".gemini/**",
+    ".hermes/skills/**",
+    ".opencode/**",
+    ".pi/**",
+    ".roo/**",
+    ".serena/**",
+    ".trae/skills/**",
+    ".windsurf/**",
+    "tools/oxlint/anti-slop/**"
+  ]
+}

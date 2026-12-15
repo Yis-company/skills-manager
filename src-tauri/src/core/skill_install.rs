@@ -7,12 +7,12 @@ use crate::core::{
     central_repo,
     error::AppError,
     git_fetcher, installer, path_guard, scenario_service,
-    skill_metadata::is_valid_skill_dir,
+    skill_metadata::{self, is_valid_skill_dir},
     skill_store::{SkillRecord, SkillStore},
-    sync_metadata,
+    sync_metadata, well_known,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct InstallSourceMetadata {
     pub source_type: String,
     pub source_ref: Option<String>,
@@ -22,6 +22,25 @@ pub struct InstallSourceMetadata {
     pub source_revision: Option<String>,
     pub remote_revision: Option<String>,
     pub update_status: String,
+}
+
+impl InstallSourceMetadata {
+    pub(crate) fn website(
+        source_ref: String,
+        resolved_url: String,
+        revision: Option<String>,
+    ) -> Self {
+        Self {
+            source_type: "well-known".to_string(),
+            source_ref: Some(source_ref),
+            source_ref_resolved: Some(resolved_url),
+            source_subpath: None,
+            source_branch: None,
+            source_revision: revision.clone(),
+            remote_revision: revision,
+            update_status: "local_only".to_string(),
+        }
+    }
 }
 
 pub fn store_installed_skill_unlocked(
@@ -175,16 +194,39 @@ pub fn resolve_skillssh_install_target(
     source_ref: &str,
     skill_id: &str,
 ) -> Result<(String, PathBuf), AppError> {
-    if let Some(existing) = store
-        .get_skill_by_source_ref("skillssh", source_ref)
-        .map_err(AppError::db)?
-    {
-        return Ok((existing.name, PathBuf::from(existing.central_path)));
+    resolve_install_target(store, "skillssh", source_ref, skill_id)
+}
+
+/// A reinstall keeps the directory its record already owns; a new skill takes
+/// the first name that is neither another record's (even with identical
+/// content) nor an existing folder, which installing would replace.
+pub(crate) fn resolve_install_target(
+    store: &SkillStore,
+    source_type: &str,
+    source_ref: &str,
+    skill_id: &str,
+) -> Result<(String, PathBuf), AppError> {
+    if skill_id.trim().is_empty() {
+        return Err(AppError::invalid_input("Skill id is empty"));
+    }
+    // Judged as given: trimming first would rewrite `demo ` into `demo`.
+    let base_name = skill_id;
+    // The id comes from a skills.sh listing or a CLI argument and becomes a
+    // directory name under the library: anything but one plain path segment
+    // could land the install elsewhere (#422).
+    if !skill_metadata::is_portable_dir_name(base_name) {
+        return Err(AppError::invalid_input(format!(
+            "Invalid skill id: '{skill_id}'"
+        )));
     }
 
-    let base_name = skill_id.trim();
-    if base_name.is_empty() {
-        return Err(AppError::invalid_input("Skill id is empty"));
+    if let Some(existing) = store
+        .get_skill_by_source_ref(source_type, source_ref)
+        .map_err(AppError::db)?
+    {
+        // The installer replaces this directory wholesale.
+        let central_path = library_dir(&existing.central_path)?;
+        return Ok((existing.name, central_path));
     }
 
     let mut attempt = 1;
@@ -196,10 +238,11 @@ pub fn resolve_skillssh_install_target(
         };
         let candidate_path = central_repo::skills_dir().join(&candidate_name);
         let candidate_path_str = candidate_path.to_string_lossy().to_string();
-        let occupied = store
-            .get_skill_by_central_path(&candidate_path_str)
-            .map_err(AppError::db)?
-            .is_some();
+        let occupied = candidate_path.exists()
+            || store
+                .get_skill_by_central_path(&candidate_path_str)
+                .map_err(AppError::db)?
+                .is_some();
 
         if !occupied {
             return Ok((candidate_name, candidate_path));
@@ -207,6 +250,66 @@ pub fn resolve_skillssh_install_target(
 
         attempt += 1;
     }
+}
+
+/// `path` lies below `root` (not equal to it) by plain components, so no
+/// `..` can walk it back out.
+fn is_strictly_inside(path: &Path, root: &Path) -> bool {
+    use std::path::Component;
+    match path.strip_prefix(root) {
+        Ok(rest) => {
+            rest.components().next().is_some()
+                && rest.components().all(|c| matches!(c, Component::Normal(_)))
+        }
+        Err(_) => false,
+    }
+}
+
+/// The library directory a record names, for an operation about to replace
+/// or delete it. A record that points outside the library (possible before
+/// skill ids were checked, #422) is refused, never followed.
+pub(crate) fn library_dir(central_path: &str) -> Result<PathBuf, AppError> {
+    let path = PathBuf::from(central_path);
+    if is_strictly_inside(&path, &central_repo::skills_dir())
+        && path_guard::is_path_safe(&central_repo::skills_dir(), &path)
+    {
+        Ok(path)
+    } else {
+        Err(AppError::invalid_input(format!(
+            "This skill is recorded outside the library ({central_path}); Skills Manager will not modify that folder"
+        )))
+    }
+}
+
+/// Put a downloaded website skill into the library; the caller holds the repo
+/// lock. Every entry point records the canonical skills.sh URL, so reinstalling
+/// from the market, a pasted link or the CLI lands on the same record and
+/// directory instead of adding a `-2` copy.
+pub fn install_site_skill_dir(
+    store: &SkillStore,
+    site_url: &str,
+    skill_dir: &Path,
+    name: Option<&str>,
+    resolved_url: &str,
+    revision: Option<String>,
+    active_scenario_id: Option<&str>,
+) -> Result<(String, installer::InstallResult), AppError> {
+    let site = well_known::parse_site_ref(site_url)
+        .map_err(|error| AppError::invalid_input(error.to_string()))?;
+    let source_ref = site.canonical_url();
+    let base_name = match name.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(custom) => skill_metadata::sanitize_skill_name(custom)
+            .ok_or_else(|| AppError::invalid_input(format!("Invalid skill name: '{custom}'")))?,
+        None => site.skill_name,
+    };
+    let (install_name, destination) =
+        resolve_install_target(store, "well-known", &source_ref, &base_name)?;
+    let result =
+        installer::install_skill_dir_to_destination(skill_dir, &install_name, &destination)
+            .map_err(AppError::io)?;
+    let metadata = InstallSourceMetadata::website(source_ref, resolved_url.to_string(), revision);
+    let skill_id = store_installed_skill_unlocked(store, &result, &metadata, active_scenario_id)?;
+    Ok((skill_id, result))
 }
 
 /// Sync a skill's files to all enabled tool adapter directories for the given preset.
@@ -355,5 +458,258 @@ mod tests {
 
         let err = resolve_skill_dir(tmp.path(), Some("gone"), Some("nope-not-here")).unwrap_err();
         assert!(err.message.contains("not found"), "{}", err.message);
+    }
+}
+
+#[cfg(test)]
+mod installation_tests {
+    use super::*;
+    use crate::core::{
+        skill_delete::delete_managed_skills_by_ids,
+        skill_store::SkillTargetRecord,
+        skill_update::{reimport_local_skill_internal, staged_path_for},
+        test_support::{sample_skill, test_repo, write_skill_dir},
+    };
+    use std::fs;
+    use tempfile::{tempdir, TempDir};
+    fn site_skill_source(body: &str) -> TempDir {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("SKILL.md"), body).unwrap();
+        dir
+    }
+
+    /// Reinstalling a website skill, however its URL is spelled, updates the
+    /// record and directory it already has. A same-named skill from another
+    /// site gets its own, even with identical content.
+    #[test]
+    fn a_site_skill_reinstall_keeps_its_record_and_another_site_gets_its_own() {
+        let repo = test_repo();
+        let feishu = "https://skills.sh/site/open.feishu.cn/lark-im";
+        let v1 = site_skill_source("---\nname: lark-im\n---\nv1\n");
+        let (id, installed) =
+            install_site_skill_dir(&repo.store, feishu, v1.path(), None, "r", None, None).unwrap();
+
+        let v2 = site_skill_source("---\nname: lark-im\n---\nv2\n");
+        let respelled = "https://www.skills.sh/site/open.feishu.cn/lark-im";
+        let (again, _) =
+            install_site_skill_dir(&repo.store, respelled, v2.path(), None, "r", None, None)
+                .unwrap();
+        assert_eq!(again, id);
+        assert!(fs::read_to_string(installed.central_path.join("SKILL.md"))
+            .unwrap()
+            .ends_with("v2\n"));
+        assert!(!central_repo::skills_dir().join("lark-im-2").exists());
+
+        let larksuite = "https://skills.sh/site/open.larksuite.com/lark-im";
+        let (other, other_result) =
+            install_site_skill_dir(&repo.store, larksuite, v2.path(), None, "r", None, None)
+                .unwrap();
+        assert_ne!(other, id);
+        assert_eq!(other_result.name, "lark-im-2");
+        let original = repo.store.get_skill_by_id(&id).unwrap().unwrap();
+        assert_eq!(original.source_ref.as_deref(), Some(feishu));
+    }
+
+    /// A skills.sh id becomes a directory name in the library, so only one
+    /// plain path segment is accepted (#422), checked before any record is
+    /// looked up; ordinary names still install under their own name.
+    #[test]
+    fn a_skillssh_id_must_be_one_path_segment() {
+        let repo = test_repo();
+        for bad in [
+            "../escape",
+            "../../escape",
+            "a/b",
+            "a\\b",
+            "..",
+            ".",
+            "/abs",
+            "  ../x  ",
+            "C:x",
+            "a:b",
+            "a\u{1}b",
+            "a|b",
+            "a*b",
+            "CON",
+            "nul.txt",
+            "trailing.",
+            "demo ",
+            " demo",
+            "demo\n",
+            "\tdemo",
+            "COM¹",
+            "lpt³.txt",
+        ] {
+            let result = resolve_skillssh_install_target(&repo.store, &format!("o/r/{bad}"), bad);
+            assert!(result.is_err(), "{bad:?} must be rejected, got {result:?}");
+        }
+        // A record for the same source does not let a bad id through.
+        let inside = write_skill_dir("evil");
+        let mut record = sample_skill("s-evil", "evil", &inside);
+        record.source_type = "skillssh".to_string();
+        record.source_ref = Some("o/r/../evil".to_string());
+        repo.store.insert_skill(&record).unwrap();
+        assert!(resolve_skillssh_install_target(&repo.store, "o/r/../evil", "../evil").is_err());
+
+        for good in [
+            "frontend-design",
+            "my_skill",
+            "v1.2",
+            "技能",
+            "a b",
+            "x@y",
+            "(beta)",
+        ] {
+            let (name, path) =
+                resolve_skillssh_install_target(&repo.store, &format!("o/r/{good}"), good).unwrap();
+            assert_eq!(name, good);
+            assert_eq!(path, central_repo::skills_dir().join(good));
+        }
+    }
+
+    /// A record written before ids were checked can point outside the library;
+    /// reinstalling it would replace that directory wholesale, so it is refused
+    /// and the directory is left alone (#422).
+    #[test]
+    fn a_reinstall_recorded_outside_the_library_is_refused() {
+        let repo = test_repo();
+        // The shape an unchecked id left behind: lexically under the library.
+        let outside = central_repo::skills_dir().join("../outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep.txt"), "mine").unwrap();
+        let mut record = sample_skill("s-out", "escape", &outside);
+        record.source_type = "skillssh".to_string();
+        record.source_ref = Some("o/r/escape".to_string());
+        repo.store.insert_skill(&record).unwrap();
+
+        let result = resolve_skillssh_install_target(&repo.store, "o/r/escape", "escape");
+        assert!(result.is_err(), "got {result:?}");
+        assert_eq!(
+            fs::read_to_string(outside.join("keep.txt")).unwrap(),
+            "mine"
+        );
+
+        let inside = write_skill_dir("fine");
+        let mut ok = sample_skill("s-in", "fine", &inside);
+        ok.source_type = "skillssh".to_string();
+        ok.source_ref = Some("o/r/fine".to_string());
+        repo.store.insert_skill(&ok).unwrap();
+        let (name, path) =
+            resolve_skillssh_install_target(&repo.store, "o/r/fine", "fine").unwrap();
+        assert_eq!((name.as_str(), path), ("fine", inside));
+    }
+
+    /// Every replace-in-place (update, set-source, relink, reimport) stages
+    /// next to the directory it replaces through `staged_path_for`, which
+    /// refuses a directory outside the library (#422).
+    #[test]
+    fn staging_is_refused_outside_the_library() {
+        let repo = test_repo();
+        let outside = repo._tmp.path().join("outside");
+        assert!(staged_path_for(&outside.to_string_lossy()).is_err());
+        let lib = central_repo::skills_dir();
+        assert!(staged_path_for(&lib.join("../outside").to_string_lossy()).is_err());
+        assert!(staged_path_for(&lib.to_string_lossy()).is_err());
+        let staged = staged_path_for(&lib.join("cat/fine").to_string_lossy()).unwrap();
+        assert_eq!(staged.parent(), Some(lib.join("cat").as_path()));
+    }
+
+    /// A local reimport of a record that points outside the library fails
+    /// without creating anything next to, or touching, that directory.
+    #[test]
+    fn a_reimport_recorded_outside_the_library_leaves_it_alone() {
+        let repo = test_repo();
+        let outside = central_repo::skills_dir().join("../outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("SKILL.md"), "---\nname: escape\n---\nmine\n").unwrap();
+        let source = repo._tmp.path().join("source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("SKILL.md"), "---\nname: escape\n---\nnew\n").unwrap();
+        let mut record = sample_skill("s-out", "escape", &outside);
+        record.source_type = "local".to_string();
+        record.source_ref = Some(source.to_string_lossy().to_string());
+        repo.store.insert_skill(&record).unwrap();
+
+        assert!(reimport_local_skill_internal(&repo.store, "s-out", None).is_err());
+        assert!(fs::read_to_string(outside.join("SKILL.md"))
+            .unwrap()
+            .ends_with("mine\n"));
+        let parent = central_repo::skills_dir().parent().unwrap().to_path_buf();
+        let siblings: Vec<_> = fs::read_dir(parent)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(
+            siblings
+                .iter()
+                .all(|n| !n.to_string_lossy().contains("staged")),
+            "staging created next to the outside directory: {siblings:?}"
+        );
+    }
+
+    /// Deleting a record that points outside the library fails and removes
+    /// nothing: not the directory, not its deployments, not the record.
+    #[test]
+    fn deleting_a_skill_recorded_outside_the_library_removes_nothing() {
+        let repo = test_repo();
+        let outside = central_repo::skills_dir().join("../outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep.txt"), "mine").unwrap();
+        repo.store
+            .insert_skill(&sample_skill("s-out", "escape", &outside))
+            .unwrap();
+        let deployed = repo._tmp.path().join("agent/escape");
+        fs::create_dir_all(&deployed).unwrap();
+        fs::write(deployed.join("SKILL.md"), "copy").unwrap();
+        repo.store
+            .insert_target(&SkillTargetRecord {
+                id: "t-out".to_string(),
+                skill_id: "s-out".to_string(),
+                tool: "cursor".to_string(),
+                target_path: deployed.to_string_lossy().to_string(),
+                mode: "copy".to_string(),
+                status: "ok".to_string(),
+                synced_at: Some(1),
+                last_error: None,
+                source_hash: None,
+            })
+            .unwrap();
+
+        let result = delete_managed_skills_by_ids(&repo.store, &["s-out".to_string()]).unwrap();
+        assert_eq!(result.deleted, 0);
+        assert_eq!(result.failed, vec!["s-out".to_string()]);
+        assert_eq!(
+            fs::read_to_string(outside.join("keep.txt")).unwrap(),
+            "mine"
+        );
+        assert!(
+            deployed.join("SKILL.md").exists(),
+            "its deployment is left alone too"
+        );
+        assert!(repo.store.get_skill_by_id("s-out").unwrap().is_some());
+    }
+
+    /// A folder already in the library that no record owns is not ours to
+    /// replace: a new website skill with the same name goes next to it.
+    #[test]
+    fn a_new_site_skill_never_replaces_an_unrecorded_folder() {
+        let repo = test_repo();
+        let stray = central_repo::skills_dir().join("lark-doc");
+        fs::create_dir_all(&stray).unwrap();
+        fs::write(stray.join("notes.md"), "mine").unwrap();
+
+        let source = site_skill_source("---\nname: lark-doc\n---\n");
+        let (_, installed) = install_site_skill_dir(
+            &repo.store,
+            "https://skills.sh/site/open.feishu.cn/lark-doc",
+            source.path(),
+            None,
+            "r",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(installed.name, "lark-doc-2");
+        assert_eq!(fs::read_to_string(stray.join("notes.md")).unwrap(), "mine");
     }
 }

@@ -1,20 +1,25 @@
-import { Loader2 } from "lucide-react";
+import { ChevronUp, Loader2 } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+
+import { hasAgentIcon } from "../lib/agentIcons";
 import type { ManagedSkill, ToolInfo } from "../lib/tauri";
 import { cn } from "../utils";
 import { AgentIcon } from "./AgentIcon";
-import { hasAgentIcon } from "../lib/agentIcons";
 
 function shortLabel(displayName: string, key: string): string {
   const words = displayName.trim().split(/\s+/).filter(Boolean);
+
   if (words.length >= 2) {
     return (words[0][0] + words[1][0]).toUpperCase();
   }
+
   const word = words[0] || key;
+
   return word.slice(0, 2).toUpperCase();
 }
 
-type DotState = "synced" | "available" | "orphan";
+type DotState = "available" | "orphan" | "synced";
 
 interface Dot {
   key: string;
@@ -26,7 +31,7 @@ interface Props {
   skill: ManagedSkill;
   tools: ToolInfo[];
   limit?: number;
-  size?: "sm" | "md";
+  size?: "md" | "sm";
   className?: string;
   /**
    * When true, also surface skill targets whose agent is no longer installed/enabled
@@ -40,7 +45,7 @@ interface Props {
    */
   onToggle?: (toolKey: string, enabled: boolean) => void;
   /** Tool key currently performing a sync/unsync operation; shows a loader on that dot. */
-  pendingKey?: string | null;
+  pendingKey?: null | string;
 }
 
 export function SyncDots({
@@ -54,6 +59,7 @@ export function SyncDots({
   pendingKey,
 }: Props) {
   const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
   const syncedKeys = new Set(skill.targets.map((t) => t.tool));
   const activeTools = tools.filter((t) => t.installed && t.enabled);
   const activeKeys = new Set(activeTools.map((t) => t.key));
@@ -76,12 +82,11 @@ export function SyncDots({
     }
   }
 
-  const visible = typeof limit === "number" ? dots.slice(0, limit) : dots;
-  const hiddenCount = dots.length - visible.length;
+  const collapsedDots = limit === undefined ? dots : dots.slice(0, limit);
+  const hiddenCount = dots.length - collapsedDots.length;
+  const visible = onToggle && expanded ? dots : collapsedDots;
 
-  const dim = size === "sm"
-    ? "h-[16px] w-[16px] text-[8px]"
-    : "h-[18px] w-[18px] text-[9px]";
+  const dim = size === "sm" ? "h-[16px] w-[16px] text-[8px]" : "h-[18px] w-[18px] text-[9px]";
 
   const iconStateClass: Record<DotState, string> = {
     synced: "bg-surface",
@@ -96,9 +101,9 @@ export function SyncDots({
   };
 
   const stateTitle: Record<DotState, string> = {
-    synced: " · synced",
+    synced: " · on agent",
     available: "",
-    orphan: " · synced · agent unavailable",
+    orphan: " · on agent · agent unavailable",
   };
 
   const clickHint: Record<DotState, string> = {
@@ -108,19 +113,33 @@ export function SyncDots({
   };
 
   return (
-    <div className={cn("flex items-center gap-[2px]", className)}>
+    <div
+      role="group"
+      aria-label={t("dashboard.synced")}
+      title={t("dashboard.synced")}
+      className={cn(
+        "flex items-center gap-[2px]",
+        onToggle && expanded && "max-w-[160px] flex-wrap",
+        className,
+      )}
+    >
       {visible.map((dot) => {
         const useIcon = hasAgentIcon(dot.key);
         const isPending = pendingKey === dot.key;
         const interactive = !!onToggle && !isPending;
         const title = `${dot.displayName}${stateTitle[dot.state]}${onToggle ? clickHint[dot.state] : ""}`;
+
         const baseClass = cn(
-          "inline-flex select-none items-center justify-center overflow-hidden rounded-[4px] transition-colors",
+          "inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-[4px] transition-colors",
           dim,
-          useIcon ? iconStateClass[dot.state] : cn("border font-mono font-semibold tracking-tight", textStateClass[dot.state]),
-          interactive && "cursor-pointer hover:ring-1 hover:ring-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+          useIcon
+            ? iconStateClass[dot.state]
+            : cn("border font-mono font-semibold tracking-tight", textStateClass[dot.state]),
+          interactive &&
+            "cursor-pointer hover:ring-1 hover:ring-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
           isPending && "opacity-70",
         );
+
         const content = isPending ? (
           <Loader2 className="h-3 w-3 animate-spin text-muted" />
         ) : useIcon ? (
@@ -158,17 +177,36 @@ export function SyncDots({
           </span>
         );
       })}
-      {hiddenCount > 0 && (
-        <span
-          title={`+${hiddenCount} more agents`}
-          className={cn(
-            "inline-flex select-none items-center justify-center rounded-[4px] border border-border-subtle bg-surface-hover font-mono font-semibold text-faint",
-            dim,
-          )}
-        >
-          +{hiddenCount}
-        </span>
-      )}
+      {hiddenCount > 0 &&
+        (onToggle ? (
+          <button
+            type="button"
+            title={t(expanded ? "common.collapse" : "common.expandAll")}
+            aria-label={t(expanded ? "common.collapse" : "common.expandAll")}
+            aria-expanded={expanded}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setExpanded((value) => !value);
+            }}
+            className={cn(
+              "inline-flex shrink-0 select-none items-center justify-center rounded-[4px] border border-border-subtle bg-surface-hover font-mono font-semibold text-faint hover:ring-1 hover:ring-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+              dim,
+            )}
+          >
+            {expanded ? <ChevronUp className="h-3 w-3" /> : `+${hiddenCount}`}
+          </button>
+        ) : (
+          <span
+            title={`+${hiddenCount} more agents`}
+            className={cn(
+              "inline-flex shrink-0 select-none items-center justify-center rounded-[4px] border border-border-subtle bg-surface-hover font-mono font-semibold text-faint",
+              dim,
+            )}
+          >
+            +{hiddenCount}
+          </span>
+        ))}
     </div>
   );
 }

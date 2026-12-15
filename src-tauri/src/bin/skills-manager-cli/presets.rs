@@ -398,11 +398,7 @@ pub(crate) fn run_preset_deployment(
         bail!("no enabled, installed coding agents found");
     }
     let pair_count = skill_ids.len() * agent_keys.len();
-    let existing: std::collections::HashSet<(String, String)> = existing_targets
-        .iter()
-        .filter(|target| !deploy || target.status == "ok")
-        .map(|target| (target.skill_id.clone(), target.tool.clone()))
-        .collect();
+    let existing = crate::skills::deploy::existing_deployments(store, &existing_targets, deploy)?;
     let changed: std::collections::HashSet<(String, String)> = skill_ids
         .iter()
         .flat_map(|skill_id| {
@@ -422,7 +418,10 @@ pub(crate) fn run_preset_deployment(
     let changed_pairs = changed.len();
 
     let mut preserved: Vec<String> = Vec::new();
-    if !dry_run {
+    if dry_run && deploy {
+        scenario_service::preflight_add_skills_to_tools(store, &skill_ids, &agent_keys)
+            .map_err(map_app_err)?;
+    } else if !dry_run {
         scenario_service::apply_skills_to_tools(
             store,
             &skill_ids,

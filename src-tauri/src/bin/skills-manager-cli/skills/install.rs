@@ -1,6 +1,9 @@
 //! `skills install` (local, git or skills.sh), `remove`, and the skills.sh `search`.
 
-use std::path::PathBuf;
+use app_lib::commands::skills as cmd;
+use app_lib::core::{path_guard, skill_metadata, well_known};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -16,6 +19,7 @@ use crate::reports::{InstallReport, RemoveReport, SearchHit};
 use crate::skills::list::resolve_skill;
 
 pub(crate) enum InstallKind {
+    WellKnown,
     Local,
     Git,
     Skillssh,
@@ -37,6 +41,9 @@ pub(crate) fn classify_ref(
 ) -> anyhow::Result<InstallKind> {
     if force_local {
         return Ok(InstallKind::Local);
+    }
+    if well_known::is_site_ref(reference) {
+        return Ok(InstallKind::WellKnown);
     }
     if force_git {
         return Ok(InstallKind::Git);
@@ -105,6 +112,9 @@ pub(crate) fn run_install(
     let synced = preset_id.is_some();
 
     let (skill_id, install_name, central_path, source_type) = match kind {
+        InstallKind::WellKnown => {
+            install_well_known_action(store, reference, name, preset_id.as_deref())?
+        }
         InstallKind::Local => install_local_action(store, reference, name, preset_id.as_deref())?,
         InstallKind::Git => install_git_action(store, reference, name, preset_id.as_deref())?,
         InstallKind::Skillssh => install_skillssh_action(store, reference, preset_id.as_deref())?,
@@ -121,6 +131,114 @@ pub(crate) fn run_install(
     })
 }
 
+/// A source with no skill, or several, where `skills install` takes exactly
+/// one. It has its own envelope codes so an agent can tell "pick one of these"
+/// from a failed command, and the candidates ride along in `details`.
+#[derive(Debug)]
+pub(crate) struct SkillSelectionError {
+    pub(crate) code: &'static str,
+    message: String,
+    pub(crate) candidates: Vec<SkillCandidate>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SkillCandidate {
+    /// The skill's folder relative to the repository root (or the given
+    /// folder), with `/` separators; `.` when that root is the skill.
+    path: String,
+    name: String,
+}
+
+impl std::fmt::Display for SkillSelectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SkillSelectionError {}
+
+/// The one skill folder at `dir`: `dir` itself when it holds a SKILL.md,
+/// otherwise its single nested skill. Installing anything else would copy a
+/// container of skills into the library as one broken skill. `root` bounds the
+/// search and is what reported paths are relative to.
+fn single_skill_dir(root: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
+    let mut found: Vec<PathBuf> = cmd::collect_git_skill_dirs(dir)
+        .into_iter()
+        // The scan follows directory links; one that leaves the source is not
+        // part of it.
+        .filter(|candidate| path_guard::is_path_safe(root, candidate))
+        .collect();
+    if found.len() == 1 {
+        return Ok(found.remove(0));
+    }
+    if found.is_empty() {
+        return Err(SkillSelectionError {
+            code: "SKILL_NOT_FOUND",
+            message: "no skill found: the source has no folder containing a SKILL.md".to_string(),
+            candidates: Vec::new(),
+        }
+        .into());
+    }
+    let candidates: Vec<SkillCandidate> = found
+        .iter()
+        .map(|path| SkillCandidate {
+            path: git_fetcher::relative_subpath(root, path)
+                .map(|p| p.replace('\\', "/"))
+                .unwrap_or_else(|| ".".to_string()),
+            name: skill_metadata::parse_skill_md(path)
+                .name
+                .unwrap_or_else(|| {
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                }),
+        })
+        .collect();
+    let listed: Vec<&str> = candidates.iter().map(|c| c.path.as_str()).collect();
+    Err(SkillSelectionError {
+        code: "MULTIPLE_SKILLS_FOUND",
+        message: format!(
+            "the source holds {} skills; install one at a time by pointing at its folder \
+             (on GitHub: https://github.com/<owner>/<repo>/tree/<branch>/<path>): {}",
+            candidates.len(),
+            listed.join(", ")
+        ),
+        candidates,
+    }
+    .into())
+}
+
+fn install_well_known_action(
+    store: &SkillStore,
+    site_url: &str,
+    name: Option<&str>,
+    active_scenario: Option<&str>,
+) -> anyhow::Result<(String, String, String, String)> {
+    let downloaded = well_known::download_site_skill(site_url, store.proxy_url().as_deref())?;
+    let result = (|| -> anyhow::Result<(String, String, String)> {
+        let _lock = RepoLock::acquire_foreground("cli install website skill")?;
+        let (skill_id, install_result) = skill_install::install_site_skill_dir(
+            store,
+            site_url,
+            &downloaded.skill_dir,
+            name,
+            &downloaded.resolved_url,
+            downloaded.revision.clone(),
+            active_scenario,
+        )
+        .map_err(map_app_err)?;
+        let central_path = install_result.central_path.to_string_lossy().to_string();
+        Ok((skill_id, install_result.name, central_path))
+    })();
+    well_known::cleanup_temp(&downloaded.temp_dir);
+    let (skill_id, install_name, central_path) = result?;
+    Ok((
+        skill_id,
+        install_name,
+        central_path,
+        "well-known".to_string(),
+    ))
+}
 fn install_local_action(
     store: &SkillStore,
     reference: &str,
@@ -132,6 +250,11 @@ fn install_local_action(
         bail!("local path does not exist: {}", path.display());
     }
 
+    let path = if path.is_dir() {
+        single_skill_dir(&path, &path)?
+    } else {
+        path
+    };
     let _lock = RepoLock::acquire_foreground("cli install local")?;
     let result = installer::install_from_local(&path, name)?;
     let metadata = skill_install::InstallSourceMetadata {
@@ -175,6 +298,7 @@ fn install_git_action(
         let skill_dir =
             skill_install::resolve_skill_dir(&temp_dir, parsed.subpath.as_deref(), None)
                 .map_err(map_app_err)?;
+        let skill_dir = single_skill_dir(&temp_dir, &skill_dir)?;
         let revision = git_fetcher::get_head_revision(&temp_dir)?;
         let install_result = installer::install_from_git_dir(&skill_dir, name)?;
         let metadata = skill_install::InstallSourceMetadata {
@@ -304,6 +428,9 @@ pub(crate) fn run_remove(
         }
     }
 
+    if !failed.is_empty() {
+        bail!("could not resolve every skill: {}", failed.join("; "));
+    }
     if dry_run {
         return Ok(RemoveReport {
             ok: true,
@@ -311,9 +438,6 @@ pub(crate) fn run_remove(
             failed,
             dry_run: true,
         });
-    }
-    if !failed.is_empty() {
-        bail!("could not resolve every skill: {}", failed.join("; "));
     }
     if !yes {
         bail!("refusing to delete {} skill(s) without --yes", ids.len());
@@ -344,8 +468,17 @@ pub(crate) fn run_search(
     Ok(hits
         .into_iter()
         .map(|s| {
-            let install_ref = format!("{}/{}", s.source, s.skill_id);
-            let skills_sh_url = format!("https://skills.sh/{}/{}", s.source, s.skill_id);
+            // A source with no `/` is a website, listed under /site/ on skills.sh;
+            // that URL is also what `skills install` accepts for it.
+            let (install_ref, skills_sh_url) = if s.source.contains('/') {
+                (
+                    format!("{}/{}", s.source, s.skill_id),
+                    format!("https://skills.sh/{}/{}", s.source, s.skill_id),
+                )
+            } else {
+                let url = format!("https://skills.sh/site/{}/{}", s.source, s.skill_id);
+                (url.clone(), url)
+            };
             SearchHit {
                 install_ref,
                 name: s.name,
@@ -356,4 +489,110 @@ pub(crate) fn run_search(
             }
         })
         .collect())
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use crate::output::error_envelope;
+    use std::fs;
+    use tempfile::tempdir;
+    fn write_skill(dir: &Path, name: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\n---\n")).unwrap();
+    }
+
+    /// `skills install <repo>` on a repository that groups its skills under
+    /// `skills/` used to copy that whole folder in as one skill and report
+    /// success. It must refuse and name the skills to choose from instead.
+    #[test]
+    fn a_source_with_several_skills_is_refused_with_its_candidates() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path();
+        write_skill(&repo.join("skills/alpha"), "alpha");
+        write_skill(&repo.join("skills/beta"), "beta-name");
+
+        let err = single_skill_dir(repo, &repo.join("skills")).unwrap_err();
+        let envelope = error_envelope(&err);
+        assert_eq!(envelope["ok"], false);
+        assert_eq!(envelope["code"], "MULTIPLE_SKILLS_FOUND");
+        let candidates = envelope["details"]["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 2);
+        // Relative to the repository root, so the path can go straight into a
+        // `…/tree/<branch>/<path>` URL.
+        assert_eq!(candidates[0]["path"], "skills/alpha");
+        assert_eq!(candidates[0]["name"], "alpha");
+        assert_eq!(candidates[1]["path"], "skills/beta");
+        assert_eq!(candidates[1]["name"], "beta-name");
+    }
+
+    #[test]
+    fn a_source_with_no_skill_is_refused() {
+        let tmp = tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("docs")).unwrap();
+
+        let err = single_skill_dir(tmp.path(), tmp.path()).unwrap_err();
+        let envelope = error_envelope(&err);
+        assert_eq!(envelope["code"], "SKILL_NOT_FOUND");
+        assert!(envelope.get("details").is_none());
+    }
+
+    #[test]
+    fn a_source_with_one_skill_resolves_to_it() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        write_skill(root, "root-skill");
+        assert_eq!(single_skill_dir(root, root).unwrap(), root);
+
+        let nested = tempdir().unwrap();
+        write_skill(&nested.path().join("skills/only"), "only");
+        assert_eq!(
+            single_skill_dir(nested.path(), nested.path()).unwrap(),
+            nested.path().join("skills/only")
+        );
+    }
+
+    /// The scan follows directory links, so a link to a skill elsewhere on
+    /// disk must not count as one of the source's skills.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_skill_outside_the_source_is_not_a_candidate() {
+        let outside = tempdir().unwrap();
+        write_skill(&outside.path().join("elsewhere"), "elsewhere");
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        write_skill(&root.join("skills/inside"), "inside");
+        std::os::unix::fs::symlink(outside.path().join("elsewhere"), root.join("skills/linked"))
+            .unwrap();
+
+        assert_eq!(
+            single_skill_dir(root, &root.join("skills")).unwrap(),
+            root.join("skills/inside")
+        );
+    }
+
+    use crate::skills::adopt::run_adopt;
+    /// A dry run has to fail where the real run fails; it used to preview a
+    /// success for refs it could not resolve, and for an adopt `--git-url`
+    /// the real run refuses.
+    #[test]
+    fn dry_runs_refuse_what_the_real_run_refuses() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("skills.db")).unwrap();
+        let missing = vec!["no-such-skill".to_string()];
+        assert!(run_remove(&store, &missing, false, true).is_err());
+
+        let scan = tmp.path().join("agent-skills");
+        write_skill(&scan.join("one"), "one");
+        write_skill(&scan.join("two"), "two");
+        let err = run_adopt(
+            &store,
+            &[scan],
+            Some("https://github.com/owner/repo/tree/main/one"),
+            None,
+            true,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("exactly one adoptable skill"));
+    }
 }

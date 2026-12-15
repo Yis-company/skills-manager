@@ -5,13 +5,14 @@ use std::path::Path;
 use walkdir::WalkDir;
 
 use crate::core::{
-    central_repo, git2_engine, git_backup, skill_metadata, skill_store::SkillStore, sync_metadata,
+    central_repo, git2_engine, git_backup, skill_metadata, skill_store::SkillStore, sync_apply,
+    sync_metadata,
 };
 
 /// Push the persisted engine choice (`git_backup_engine` = "git2" | "system")
 /// and proxy setting into the core layer, which has no store access. Called
 /// at the entry of every command that can touch the network.
-pub(crate) fn sync_engine_pref(store: &SkillStore) {
+pub fn sync_engine_pref(store: &SkillStore) {
     let git2_enabled = store
         .get_setting("git_backup_engine")
         .ok()
@@ -21,17 +22,25 @@ pub(crate) fn sync_engine_pref(store: &SkillStore) {
     git2_engine::set_preference(git2_enabled, store.proxy_url());
 }
 
-/// Resolve the device name (§4.3 设备命名): the persisted setting, or a
-/// hostname-derived default that is persisted on first use so it stays stable
-/// across sessions.
-pub(crate) fn effective_device_name(store: &SkillStore) -> String {
-    let saved = store
+fn saved_device_name(store: &SkillStore) -> Option<String> {
+    store
         .get_setting("backup_device_name")
         .ok()
         .flatten()
         .map(|v| git_backup::sanitize_device_name(&v))
-        .filter(|v| !v.is_empty());
-    if let Some(name) = saved {
+        .filter(|v| !v.is_empty())
+}
+
+/// [`effective_device_name`] for a read: the default is not saved.
+pub(crate) fn device_name(store: &SkillStore) -> String {
+    saved_device_name(store).unwrap_or_else(git_backup::default_device_name)
+}
+
+/// Resolve the device name (§4.3 设备命名): the persisted setting, or a
+/// hostname-derived default that is persisted on first use so it stays stable
+/// across sessions.
+pub(crate) fn effective_device_name(store: &SkillStore) -> String {
+    if let Some(name) = saved_device_name(store) {
         return name;
     }
     let name = git_backup::default_device_name();
@@ -51,7 +60,17 @@ pub(crate) fn apply_device_identity(store: &SkillStore, skills_dir: &Path) {
     }
 }
 
+/// Bring the database in line with a library that changed on disk (a pull,
+/// a sync, a conflict choice, a restore, a clone), then apply the active
+/// preset to the agents again (SID-99).
 pub(crate) fn reconcile_skills_index_unlocked(store: &SkillStore) -> anyhow::Result<()> {
+    let before = sync_apply::capture(store);
+    reindex_library_unlocked(store)?;
+    sync_apply::reapply_active_preset(store, &before);
+    Ok(())
+}
+
+pub(crate) fn reindex_library_unlocked(store: &SkillStore) -> anyhow::Result<()> {
     sync_metadata::cleanup_temporary_files()?;
     if sync_metadata::has_complete_skill_snapshot() {
         sync_metadata::reindex_from_metadata_unlocked(store)?;
@@ -74,7 +93,10 @@ pub(crate) fn reconcile_skills_index_unlocked(store: &SkillStore) -> anyhow::Res
         .min_depth(1)
         .max_depth(6)
         .into_iter()
-        .filter_entry(|e| e.file_name().to_string_lossy() != ".git")
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            name != ".git" && name != ".agents-manager"
+        })
         .flatten()
     {
         let path = entry.path().to_path_buf();

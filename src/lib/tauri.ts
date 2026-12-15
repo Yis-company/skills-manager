@@ -12,27 +12,28 @@ export interface ToolInfo {
   enabled: boolean;
   is_custom: boolean;
   has_path_override: boolean;
-  project_relative_skills_dir: string | null;
+  project_relative_skills_dir: null | string;
   has_project_path_override: boolean;
   category: ToolCategory;
+  icon?: null | string;
 }
 
 export interface ManagedSkill {
   id: string;
   name: string;
-  description: string | null;
+  description: null | string;
   /** SKILL.md frontmatter author, when the skill names one. */
-  author: string | null;
+  author: null | string;
   source_type: string;
-  source_ref: string | null;
-  source_ref_resolved: string | null;
-  source_subpath: string | null;
-  source_branch: string | null;
-  source_revision: string | null;
-  remote_revision: string | null;
+  source_ref: null | string;
+  source_ref_resolved: null | string;
+  source_subpath: null | string;
+  source_branch: null | string;
+  source_revision: null | string;
+  remote_revision: null | string;
   update_status: string;
-  last_checked_at: number | null;
-  last_check_error: string | null;
+  last_checked_at: null | number;
+  last_check_error: null | string;
   central_path: string;
   enabled: boolean;
   created_at: number;
@@ -50,7 +51,7 @@ export interface SkillTarget {
   target_path: string;
   mode: string;
   status: string;
-  synced_at: number | null;
+  synced_at: null | number;
 }
 
 export interface SkillToolToggle {
@@ -59,6 +60,7 @@ export interface SkillToolToggle {
   installed: boolean;
   globally_enabled: boolean;
   enabled: boolean;
+  deployed?: boolean;
 }
 
 export interface SkillDocument {
@@ -76,19 +78,36 @@ export interface SourceSkillDocument {
   revision: string;
 }
 
-export type SkillSourceDiffStatus = "added" | "removed" | "modified";
+/** A file in a skill's central copy (same scope as the content hash and the diff). */
+export interface SkillFile {
+  relative_path: string;
+  size: number;
+  executable: boolean;
+}
+
+export interface SkillFileContent {
+  relative_path: string;
+  content_kind: "binary" | "text" | "too_large";
+  /** Present only when `content_kind === "text"`. */
+  text: null | string;
+}
+
+export type SkillSourceDiffStatus = "added" | "modified" | "removed";
+
 export type SkillSourceDiffContentKind =
-  | "text"
   | "binary"
-  | "too_large"
-  | "permission_only";
+  | "omitted"
+  | "permission_only"
+  | "text"
+  /** Text past the preview's total budget, listed without its content. */
+  | "too_large";
 
 export interface SkillSourceDiffEntry {
   relative_path: string;
   status: SkillSourceDiffStatus;
   content_kind: SkillSourceDiffContentKind;
-  original_text: string | null;
-  updated_text: string | null;
+  original_text: null | string;
+  updated_text: null | string;
   executable_before: boolean;
   executable_after: boolean;
 }
@@ -98,13 +117,15 @@ export interface SkillSourceDiff {
   source_label: string;
   revision: string;
   entries: SkillSourceDiffEntry[];
+  /** More files differ than `entries` lists; the scan stopped at its limit. */
+  truncated?: boolean;
 }
 
 export interface Preset {
   id: string;
   name: string;
-  description: string | null;
-  icon: string | null;
+  description: null | string;
+  icon: null | string;
   sort_order: number;
   skill_count: number;
   created_at: number;
@@ -113,7 +134,7 @@ export interface Preset {
 
 export interface DiscoveredGroup {
   name: string;
-  fingerprint: string | null;
+  fingerprint: null | string;
   locations: { id: string; tool: string; found_path: string }[];
   imported: boolean;
   found_at: number;
@@ -145,8 +166,8 @@ export interface Project {
   id: string;
   name: string;
   path: string;
-  workspace_type: "project" | "linked";
-  linked_agent_name: string | null;
+  workspace_type: "linked" | "project";
+  linked_agent_name: null | string;
   supports_skill_toggle: boolean;
   sort_order: number;
   skill_count: number;
@@ -154,12 +175,12 @@ export interface Project {
   created_at: number;
   updated_at: number;
   /** Agents the project deploys to; null means it never chose and uses every available agent. */
-  agent_keys: string[] | null;
+  agent_keys: null | string[];
   /** "copy" vendors skills into the project's .agents/skills and links the other agents there. */
   deploy_mode: ProjectDeployMode;
 }
 
-export type ProjectDeployMode = "link" | "copy";
+export type ProjectDeployMode = "copy" | "link";
 
 export interface ProjectAgentTarget {
   key: string;
@@ -171,15 +192,17 @@ export interface ProjectAgentTarget {
   selected: boolean;
   /** Project-relative skills folder, shared by every agent in the group. */
   relative_skills_dir: string;
+  /** Every agent reading the folder. */
+  agent_names: string[];
 }
 
 export type AgentSkipReason =
-  | "overridden"
-  | "not_in_library"
-  | "real_directory"
   | "foreign_link"
-  | "unavailable_agent"
-  | "shared_dir";
+  | "not_in_library"
+  | "overridden"
+  | "real_directory"
+  | "shared_dir"
+  | "unavailable_agent";
 
 export interface SkippedAgent {
   agent: string;
@@ -209,7 +232,7 @@ export interface SkillAgentOutcome {
   failed: { agent: string; error: string }[];
 }
 
-export type ConvertAction = "relink" | "keep_real_dir" | "keep_foreign_link" | "keep_mixed_state";
+export type ConvertAction = "keep_foreign_link" | "keep_mixed_state" | "keep_real_dir" | "relink";
 
 export interface VariantConversion {
   agent: string;
@@ -220,7 +243,7 @@ export interface SkillConversion {
   relative_path: string;
   name: string;
   /** Where the vendored copy comes from; null when it is vendored already. */
-  copy_from: string | null;
+  copy_from: null | string;
   variants: VariantConversion[];
 }
 
@@ -232,16 +255,16 @@ export interface ConversionOutcome {
   kept: VariantConversion[];
   failed: { agent: string; error: string }[];
   /** Why the vendored copy could not be written; nothing was relinked. */
-  error: string | null;
+  error: null | string;
 }
 
 export interface ProjectSkill {
   name: string;
   dir_name: string;
   relative_path: string;
-  description: string | null;
+  description: null | string;
   /** SKILL.md frontmatter author, when the skill names one. */
-  author: string | null;
+  author: null | string;
   path: string;
   files: string[];
   enabled: boolean;
@@ -249,12 +272,12 @@ export interface ProjectSkill {
   agent_display_name: string;
   tags: string[];
   in_center: boolean;
-  sync_status: "project_only" | "in_sync" | "project_newer" | "center_newer" | "diverged";
-  center_skill_id: string | null;
+  sync_status: "center_newer" | "diverged" | "in_sync" | "project_newer" | "project_only";
+  center_skill_id: null | string;
   /** The skill's agents were chosen by hand, so bulk agent changes skip it. */
   agents_overridden: boolean;
   /** Relative path of the vendored skill this copy links to, when it links into .agents/skills. */
-  alias_of: string | null;
+  alias_of: null | string;
   /** This copy is a vendored copy: real files in .agents/skills, which links from other agents may read. */
   vendored: boolean;
 }
@@ -277,19 +300,14 @@ export const setAllToolsEnabled = (enabled: boolean) =>
 
 export const getToolOrder = () => invoke<string[]>("get_tool_order_cmd");
 
-export const setToolOrder = (order: string[]) =>
-  invoke<void>("set_tool_order_cmd", { order });
+export const setToolOrder = (order: string[]) => invoke<void>("set_tool_order_cmd", { order });
 
 export const setCustomToolPath = (key: string, path: string) =>
   invoke<void>("set_custom_tool_path", { key, path });
 
-export const resetCustomToolPath = (key: string) =>
-  invoke<void>("reset_custom_tool_path", { key });
+export const resetCustomToolPath = (key: string) => invoke<void>("reset_custom_tool_path", { key });
 
-export const setCustomToolProjectPath = (
-  key: string,
-  projectRelativeSkillsDir: string | null,
-) =>
+export const setCustomToolProjectPath = (key: string, projectRelativeSkillsDir: null | string) =>
   invoke<void>("set_custom_tool_project_path", {
     key,
     projectRelativeSkillsDir,
@@ -303,21 +321,24 @@ export const addCustomTool = (
   displayName: string,
   skillsDir: string,
   projectRelativeSkillsDir?: string,
+  icon?: null | string,
 ) =>
   invoke<void>("add_custom_tool", {
     key,
     displayName,
     skillsDir,
     projectRelativeSkillsDir: projectRelativeSkillsDir ?? null,
+    icon: icon ?? null,
   });
 
-export const removeCustomTool = (key: string) =>
-  invoke<void>("remove_custom_tool", { key });
+export const setCustomToolIcon = (key: string, icon: null | string) =>
+  invoke<void>("set_custom_tool_icon", { key, icon });
+
+export const removeCustomTool = (key: string) => invoke<void>("remove_custom_tool", { key });
 
 // ── Skills ──
 
-export const getManagedSkills = () =>
-  invoke<ManagedSkill[]>("get_managed_skills");
+export const getManagedSkills = () => invoke<ManagedSkill[]>("get_managed_skills");
 
 export const getSkillsForPreset = (presetId: string) =>
   invoke<ManagedSkill[]>("get_skills_for_preset", {
@@ -333,6 +354,15 @@ export const getSourceSkillDocument = (skillId: string) =>
 export const getSkillSourceDiff = (skillId: string) =>
   invoke<SkillSourceDiff>("get_skill_source_diff", { skillId });
 
+export const listSkillFiles = (skillId: string) =>
+  invoke<SkillFile[]>("list_skill_files", { skillId });
+
+export const readSkillFile = (skillId: string, relativePath: string) =>
+  invoke<SkillFileContent>("read_skill_file", { skillId, relativePath });
+
+export const revealSkillFolder = (skillId: string) =>
+  invokeLocal<void>("reveal_skill_folder", { skillId });
+
 export const deleteManagedSkill = (skillId: string) =>
   invoke<void>("delete_managed_skill", { skillId });
 
@@ -341,11 +371,42 @@ export interface BatchDeleteSkillsResult {
   failed: string[];
 }
 
+export interface InstallLocalResult {
+  skill_id: string;
+  name: string;
+}
+
 export const deleteManagedSkills = (skillIds: string[]) =>
   invoke<BatchDeleteSkillsResult>("delete_managed_skills", { skillIds });
 
+export interface CreateSkillRequest {
+  name: string;
+  content: { kind: "written"; description: string; instructions: string };
+  agents: string[];
+  preset: null | string;
+  project: null | string;
+}
+
+export interface CreateSkillTarget {
+  kind: "agent" | "preset" | "project";
+  name: string;
+  /** Set when the skill was created but could not be applied here. */
+  error: null | string;
+}
+
+export interface CreateSkillReport {
+  skill_id: string;
+  name: string;
+  path: string;
+  targets: CreateSkillTarget[];
+  partial: boolean;
+}
+
+export const createSkill = (request: CreateSkillRequest) =>
+  invoke<CreateSkillReport>("create_skill", { request });
+
 export const installLocal = (sourcePath: string, name?: string) =>
-  invoke<void>("install_local", { sourcePath, name: name || null });
+  invoke<InstallLocalResult>("install_local", { sourcePath, name: name || null });
 
 export const installGit = (repoUrl: string, name?: string) =>
   invoke<void>("install_git", { repoUrl, name: name || null });
@@ -354,7 +415,7 @@ export interface GitSkillPreview {
   /** Path relative to the resolved scan root, using `/` separators. Stable key. */
   rel_path: string;
   name: string;
-  description: string | null;
+  description: null | string;
 }
 
 export interface GitPreviewResult {
@@ -379,8 +440,7 @@ export const cancelGitPreview = (tempDir: string) =>
 export const installFromSkillssh = (source: string, skillId: string) =>
   invoke<void>("install_from_skillssh", { source, skillId });
 
-export const cancelInstall = (key: string) =>
-  invoke<boolean>("cancel_install", { key });
+export const cancelInstall = (key: string) => invoke<boolean>("cancel_install", { key });
 
 export const checkSkillUpdate = (skillId: string, force?: boolean) =>
   invoke<ManagedSkill>("check_skill_update", {
@@ -406,7 +466,7 @@ export interface UpdateSkillResult {
    * Identifies exactly what `pending_removals` describes. Passing it back
    * approves that list at that revision and nothing else.
    */
-  removal_approval: string | null;
+  removal_approval: null | string;
 }
 
 export interface PendingRemoval {
@@ -416,13 +476,14 @@ export interface PendingRemoval {
 }
 
 /** `approvedRemovals` carries back `removal_approval` from a declined call. */
-export const updateSkill = (skillId: string, approvedRemovals?: string | null) =>
+export const updateSkill = (skillId: string, approvedRemovals?: null | string) =>
   invoke<UpdateSkillResult>("update_skill", {
     skillId,
     approvedRemovals: approvedRemovals ?? null,
   });
 
 export interface BatchUpdateSkillsResult {
+  source_gone?: string[];
   refreshed: number;
   unchanged: number;
   /** Skills left alone because updating would have removed files. */
@@ -438,10 +499,10 @@ export interface ReimportSkillResult {
   /** Non-empty means nothing was changed — see UpdateSkillResult. */
   pending_removals: PendingRemoval[];
   /** Approves exactly `pending_removals` — see UpdateSkillResult. */
-  removal_approval: string | null;
+  removal_approval: null | string;
 }
 
-export const reimportLocalSkill = (skillId: string, approvedRemovals?: string | null) =>
+export const reimportLocalSkill = (skillId: string, approvedRemovals?: null | string) =>
   invoke<ReimportSkillResult>("reimport_local_skill", {
     skillId,
     approvedRemovals: approvedRemovals ?? null,
@@ -450,7 +511,7 @@ export const reimportLocalSkill = (skillId: string, approvedRemovals?: string | 
 export const relinkLocalSkillSource = (
   skillId: string,
   sourcePath: string,
-  approvedRemovals?: string | null,
+  approvedRemovals?: null | string,
 ) =>
   invoke<ReimportSkillResult>("relink_local_skill_source", {
     skillId,
@@ -478,8 +539,7 @@ export const setSkillTags = (skillId: string, tags: string[]) =>
 export const renameTag = (oldName: string, newName: string) =>
   invoke<void>("rename_tag", { oldName, newName });
 
-export const deleteTag = (name: string) =>
-  invoke<void>("delete_tag", { name });
+export const deleteTag = (name: string) => invoke<void>("delete_tag", { name });
 
 // ── Sync ──
 
@@ -489,6 +549,11 @@ export const syncSkillToTool = (skillId: string, tool: string) =>
 export const unsyncSkillFromTool = (skillId: string, tool: string) =>
   invoke<void>("unsync_skill_from_tool", { skillId, tool });
 
+/** For a copy flagged "Edited here" (target status `edited` or
+ * `edited_left`): "Use Sync version" (`keepMine` false) or "Keep my edit". */
+export const resolveEditedCopy = (skillId: string, tool: string, keepMine: boolean) =>
+  invoke<void>("resolve_edited_copy", { skillId, tool, keepMine });
+
 export const getSkillToolToggles = (skillId: string, presetId: string) =>
   invoke<SkillToolToggle[]>("get_skill_tool_toggles", { skillId, presetId });
 
@@ -496,9 +561,8 @@ export const setSkillToolToggle = (
   skillId: string,
   presetId: string,
   tool: string,
-  enabled: boolean
-) =>
-  invoke<void>("set_skill_tool_toggle", { skillId, presetId, tool, enabled });
+  enabled: boolean,
+) => invoke<void>("set_skill_tool_toggle", { skillId, presetId, tool, enabled });
 
 // ── Scan ──
 
@@ -507,8 +571,7 @@ export const scanLocalSkills = () => invoke<ScanResult>("scan_local_skills");
 export const importExistingSkill = (sourcePath: string, name?: string) =>
   invoke<void>("import_existing_skill", { sourcePath, name: name || null });
 
-export const importAllDiscovered = () =>
-  invoke<void>("import_all_discovered");
+export const importAllDiscovered = () => invoke<void>("import_all_discovered");
 
 // ── Browse ──
 
@@ -521,36 +584,48 @@ export const searchSkillssh = (query: string, limit?: number) =>
     limit: limit ?? null,
   });
 
+// ── MCP client registration ──
+
+export interface McpRegistration {
+  status: "added" | "unchanged";
+  serverName: string;
+  configPath: string;
+  nextStep: string;
+}
+
+/** Register this computer's CLI as an MCP server for Codex or Claude Code. */
+export const registerMcpClient = (agentKey: "claude_code" | "codex") =>
+  invokeLocal<McpRegistration>("register_mcp_client", { agentKey });
+
 // ── Settings ──
 
-export const getSettings = (key: string) =>
-  invoke<string | null>("get_settings", { key });
+export const getSettings = (key: string) => invoke<null | string>("get_settings", { key });
 
 /** This computer's value even while a host is active. */
 export const getLocalSettings = (key: string) =>
-  invokeLocal<string | null>("get_settings", { key });
+  invokeLocal<null | string>("get_settings", { key });
 
 export const setSettings = (key: string, value: string) =>
   invoke<void>("set_settings", { key, value });
 
-export const getCentralRepoPath = () =>
-  invoke<string>("get_central_repo_path");
+export const getCentralRepoPath = () => invoke<string>("get_central_repo_path");
 
 export const getCentralRepoPathOverride = () =>
-  invoke<string | null>("get_central_repo_path_override");
+  invoke<null | string>("get_central_repo_path_override");
 
-export const getCentralRepoWarnings = () =>
-  invoke<string[]>("get_central_repo_warnings");
+export const getCentralRepoPendingPath = () =>
+  invoke<null | string>("get_central_repo_pending_path");
 
-export const setCentralRepoPath = (path?: string | null) =>
+export const getCentralRepoWarnings = () => invoke<string[]>("get_central_repo_warnings");
+
+export const setCentralRepoPath = (path?: null | string) =>
   invoke<string>("set_central_repo_path", { path: path ?? null });
 
 export const appExit = () => invoke<void>("app_exit");
 
 export const hideToTray = () => invoke<void>("hide_to_tray");
 
-export const openCentralRepoFolder = () =>
-  invoke<void>("open_central_repo_folder");
+export const openCentralRepoFolder = () => invoke<void>("open_central_repo_folder");
 
 export interface AppUpdateInfo {
   has_update: boolean;
@@ -559,14 +634,15 @@ export interface AppUpdateInfo {
   release_url: string;
 }
 
-export const checkAppUpdate = () =>
-  invoke<AppUpdateInfo>("check_app_update");
+export const checkAppUpdate = () => invoke<AppUpdateInfo>("check_app_update");
 
 /** Non-null when the app runs from somewhere an in-app update cannot be applied. */
-export const updateInstallBlocker = () =>
-  invoke<string | null>("update_install_blocker");
+export const updateInstallBlocker = () => invoke<null | string>("update_install_blocker");
 
 export const restartApp = () => invoke<void>("restart_app");
+
+/** Windows installation exits the process; use the shared shutdown boundary first. */
+export const installAppUpdate = () => invoke<void>("install_app_update");
 
 export interface DiagnosticInfo {
   app_version: string;
@@ -577,8 +653,7 @@ export interface DiagnosticInfo {
   central_repo_path_overridden: boolean;
 }
 
-export const getDiagnosticInfo = () =>
-  invoke<DiagnosticInfo>("get_diagnostic_info");
+export const getDiagnosticInfo = () => invoke<DiagnosticInfo>("get_diagnostic_info");
 
 export interface LogExcerpt {
   log_path: string;
@@ -587,27 +662,23 @@ export interface LogExcerpt {
   has_warnings: boolean;
 }
 
-export const getRecentLogExcerpt = () =>
-  invoke<LogExcerpt>("get_recent_log_excerpt");
+export const getRecentLogExcerpt = () => invoke<LogExcerpt>("get_recent_log_excerpt");
 
 export interface LogExportResult {
   zip_path: string;
   file_count: number;
 }
 
-export const exportLogsZip = () =>
-  invoke<LogExportResult>("export_logs_zip");
+export const exportLogsZip = () => invoke<LogExportResult>("export_logs_zip");
 
 export interface PanicInfo {
   timestamp: string;
   message: string;
 }
 
-export const checkLastPanic = () =>
-  invoke<PanicInfo | null>("check_last_panic");
+export const checkLastPanic = () => invoke<null | PanicInfo>("check_last_panic");
 
-export const clearLastPanic = () =>
-  invoke<void>("clear_last_panic");
+export const clearLastPanic = () => invoke<void>("clear_last_panic");
 
 /**
  * Diagnostic-only: write a named startup event with elapsed ms (from
@@ -621,34 +692,35 @@ export const logStartupEvent = (label: string, elapsedMs: number) =>
 // ── Git Backup ──
 
 export type GitUpstreamHealth =
+  | "detached"
   | "healthy"
   | "no_remote"
   | "no_upstream"
-  | "unrelated_histories"
-  | "detached";
+  | "unrelated_histories";
 
 export interface GitBackupStatus {
   is_repo: boolean;
-  remote_url: string | null;
-  branch: string | null;
+  remote_url: null | string;
+  branch: null | string;
   has_changes: boolean;
   changed_skill_count: number;
   ahead: number;
   behind: number;
-  last_commit: string | null;
-  last_commit_time: string | null;
-  current_snapshot_tag: string | null;
-  restored_from_tag: string | null;
+  last_commit: null | string;
+  last_commit_time: null | string;
+  current_snapshot_tag: null | string;
+  restored_from_tag: null | string;
   upstream_health: GitUpstreamHealth;
 }
 
-export interface GitBackupVersion {
-  tag: string;
+/** One commit in the Sync history; any of them can be restored. */
+export interface SyncHistoryEntry {
+  /** Full commit id; restore takes it. */
   commit: string;
   message: string;
   committed_at: string;
-  /** Device name of the machine that made this backup (empty for old commits). */
-  author: string;
+  /** The host that made the commit (empty for old commits). */
+  host: string;
 }
 
 export interface GitBackupSizeReport {
@@ -659,16 +731,14 @@ export interface GitBackupSizeReport {
   repo_warn_bytes: number;
 }
 
-export const gitBackupStatus = () =>
-  invoke<GitBackupStatus>("git_backup_status");
+export const gitBackupStatus = () => invoke<GitBackupStatus>("git_backup_status");
 
 export const gitBackupFetch = () => invoke<void>("git_backup_fetch");
 
 export const gitBackupInit = () => invoke<void>("git_backup_init");
 
 /** Returns the sanitized URL actually configured (credentials moved to the OS keychain). */
-export const gitBackupSetRemote = (url: string) =>
-  invoke<string>("git_backup_set_remote", { url });
+export const gitBackupSetRemote = (url: string) => invoke<string>("git_backup_set_remote", { url });
 
 /** Strip embedded credentials into the OS keychain; returns the URL safe to persist. */
 export const gitBackupSanitizeRemoteUrl = (url: string) =>
@@ -697,7 +767,7 @@ export interface GithubDeviceFlowStart {
 }
 
 export interface GithubDevicePollResult {
-  status: "pending" | "slow_down" | "connected";
+  status: "connected" | "pending" | "slow_down";
   result: GithubBackupConnectResult | null;
 }
 
@@ -711,10 +781,9 @@ export const githubDeviceFlowPoll = (deviceCode: string, repoName: string) =>
 
 /** Migrate token-in-URL remotes to the OS keychain. Returns the sanitized URL if migrated. */
 export const gitBackupMigrateCredentials = () =>
-  invoke<string | null>("git_backup_migrate_credentials");
+  invoke<null | string>("git_backup_migrate_credentials");
 
-export const gitBackupSizeReport = () =>
-  invoke<GitBackupSizeReport>("git_backup_size_report");
+export const gitBackupSizeReport = () => invoke<GitBackupSizeReport>("git_backup_size_report");
 
 /** This machine's device name (§4.3): saved setting or persisted hostname default. */
 export const backupDeviceName = () => invoke<string>("backup_device_name");
@@ -723,19 +792,28 @@ export const backupDeviceName = () => invoke<string>("backup_device_name");
 export const backupSetDeviceName = (name: string) =>
   invoke<string>("backup_set_device_name", { name });
 
-export const gitBackupRemoveRemote = () =>
-  invoke<void>("git_backup_remove_remote");
+export const gitBackupRemoveRemote = () => invoke<void>("git_backup_remove_remote");
 
-export const gitBackupCommit = (message: string) =>
-  invoke<void>("git_backup_commit", { message });
+export const gitBackupCommit = (message: string) => invoke<void>("git_backup_commit", { message });
 
 export const gitBackupPush = () => invoke<void>("git_backup_push");
+
+export type MergeChangeKind = "added" | "changed" | "removed";
 
 export interface MergeUpdatedSkill {
   skill_id: string;
   path: string;
   /** Device (commit author) that last touched this skill on the remote. */
   from_device: string;
+  kind: MergeChangeKind;
+}
+
+/** A preset whose file or skill list the sync changed. */
+export interface MergeUpdatedPreset {
+  preset_id: string;
+  name: string;
+  from_device: string;
+  kind: MergeChangeKind;
 }
 
 /** Outcome of a sync merge (merge-engine design §8). With the default
@@ -744,23 +822,24 @@ export interface MergeSummary {
   engine: "object" | "system";
   up_to_date: boolean;
   fast_forward: boolean;
+  /** Skills this sync added, changed or removed in the local library. */
   updated: MergeUpdatedSkill[];
+  presets: MergeUpdatedPreset[];
   kept_local: string[];
   new_conflicts: string[];
   pending_total: number;
-  old_client_warning: string | null;
+  old_client_warning: null | string;
   legacy_fallback: boolean;
 }
 
 export const gitBackupPull = () => invoke<MergeSummary>("git_backup_pull");
 
-/** Outcome of the one-transaction sync (commit → merge → snapshot → push,
- * with automatic retry when another device pushes concurrently). */
+/** Outcome of the one-transaction sync (commit → merge → push, with
+ * automatic retry when another device pushes concurrently). */
 export interface SyncOutcome {
   committed: boolean;
   merge: MergeSummary | null;
   pushed: boolean;
-  snapshot_tag: string | null;
 }
 
 export const gitBackupSync = (message: string) =>
@@ -770,45 +849,37 @@ export const gitBackupSync = (message: string) =>
 export interface PendingConflict {
   skill_id: string;
   theirs_commit: string;
-  theirs_path: string | null;
+  theirs_path: null | string;
   detected_at: number;
 }
 
 export const gitBackupPendingConflicts = () =>
   invoke<PendingConflict[]>("git_backup_pending_conflicts");
 
-export type ResolveConflictAction = "keep_local" | "use_remote" | "keep_both";
+export type ResolveConflictAction = "keep_both" | "keep_local" | "use_remote";
 
-/** Resolve a pending conflict; returns the safety snapshot tag. */
-export const gitBackupResolveConflict = (
-  skillId: string,
-  action: ResolveConflictAction,
-) => invoke<string>("git_backup_resolve_conflict", { skillId, action });
+/** Resolve a pending conflict. The state before it stays in the Sync history. */
+export const gitBackupResolveConflict = (skillId: string, action: ResolveConflictAction) =>
+  invoke<void>("git_backup_resolve_conflict", { skillId, action });
 
-export const gitBackupClone = (url: string) =>
-  invoke<void>("git_backup_clone", { url });
+export const gitBackupClone = (url: string) => invoke<void>("git_backup_clone", { url });
 
-export const gitBackupReclone = (url: string) =>
-  invoke<void>("git_backup_reclone", { url });
+export const gitBackupReclone = (url: string) => invoke<void>("git_backup_reclone", { url });
 
-export const gitBackupCreateSnapshot = () =>
-  invoke<string>("git_backup_create_snapshot");
+/** The Sync history, newest first. */
+export const syncHistory = (limit?: number) =>
+  invoke<SyncHistoryEntry[]>("git_backup_history", { limit: limit ?? null });
 
-export const gitBackupListVersions = (limit?: number) =>
-  invoke<GitBackupVersion[]>("git_backup_list_versions", {
-    limit: typeof limit === "number" ? limit : null,
-  });
-
-/** Returns the safety-point tag that captured the pre-restore state. */
-export const gitBackupRestoreVersion = (tag: string) =>
-  invoke<string>("git_backup_restore_version", { tag });
+/** Restore a commit from the Sync history. The state before it is committed
+ * first, so the restore can be undone from the history. */
+export const gitBackupRestoreVersion = (commit: string) =>
+  invoke<void>("git_backup_restore_version", { commit });
 
 // ── Presets ──
 
 export const getPresets = () => invoke<Preset[]>("get_presets");
 
-export const getActivePreset = () =>
-  invoke<Preset | null>("get_active_preset");
+export const getActivePreset = () => invoke<null | Preset>("get_active_preset");
 
 export const createPreset = (name: string, description?: string, icon?: string) =>
   invoke<Preset>("create_preset", {
@@ -817,12 +888,7 @@ export const createPreset = (name: string, description?: string, icon?: string) 
     icon: icon || null,
   });
 
-export const updatePreset = (
-  id: string,
-  name: string,
-  description?: string,
-  icon?: string
-) =>
+export const updatePreset = (id: string, name: string, description?: string, icon?: string) =>
   invoke<void>("update_preset", {
     id,
     name,
@@ -830,15 +896,16 @@ export const updatePreset = (
     icon: icon || null,
   });
 
-export const deletePreset = (id: string) =>
-  invoke<void>("delete_preset", { id });
+export const deletePreset = (id: string) => invoke<void>("delete_preset", { id });
 
 /** @deprecated v1.16+: clicking a scene no longer applies. Use applyPresetToDefault. */
-export const switchPreset = (id: string) =>
-  invoke<void>("switch_preset", { id });
+export const switchPreset = (id: string) => invoke<void>("switch_preset", { id });
 
-export const applyPresetToDefault = (id: string) =>
-  invoke<void>("apply_preset_to_default", { id });
+export const applyPresetToDefault = (id: string) => invoke<void>("apply_preset_to_default", { id });
+
+/** What switching to a preset takes off the agents, as [skill, agent] pairs. */
+export const previewPresetSwitch = (id: string) =>
+  invoke<[string, string][]>("preview_preset_switch", { id });
 
 export const addSkillToPreset = (skillId: string, presetId: string) =>
   invoke<void>("add_skill_to_preset", { skillId, presetId });
@@ -846,11 +913,9 @@ export const addSkillToPreset = (skillId: string, presetId: string) =>
 export const removeSkillFromPreset = (skillId: string, presetId: string) =>
   invoke<void>("remove_skill_from_preset", { skillId, presetId });
 
-export const reorderPresets = (ids: string[]) =>
-  invoke<void>("reorder_presets", { ids });
+export const reorderPresets = (ids: string[]) => invoke<void>("reorder_presets", { ids });
 
-export const reorderProjects = (ids: string[]) =>
-  invoke<void>("reorder_projects", { ids });
+export const reorderProjects = (ids: string[]) => invoke<void>("reorder_projects", { ids });
 
 export const getPresetSkillOrder = (presetId: string) =>
   invoke<string[]>("get_preset_skill_order", { presetId });
@@ -872,11 +937,13 @@ export const addLinkedWorkspace = (name: string, path: string, disabledPath?: st
     disabledPath: disabledPath ?? null,
   });
 
-export const removeProject = (id: string) =>
-  invoke<void>("remove_project", { id });
+export const removeProject = (id: string) => invoke<void>("remove_project", { id });
 
-export const scanProjects = (root: string) =>
-  invoke<string[]>("scan_projects", { root });
+/** Shows a workspace's folder in the OS file manager, selecting the folder. */
+export const revealProjectFolder = (projectId: string) =>
+  invokeLocal<void>("reveal_project_folder", { projectId });
+
+export const scanProjects = (root: string) => invoke<string[]>("scan_projects", { root });
 
 export const getProjectAgentTargets = (projectId: string) =>
   invoke<ProjectAgentTarget[]>("get_project_agent_targets", { projectId });
@@ -884,29 +951,54 @@ export const getProjectAgentTargets = (projectId: string) =>
 export const getProjectSkills = (projectId: string) =>
   invoke<ProjectSkill[]>("get_project_skills", { projectId });
 
-export const getProjectSkillDocument = (projectId: string, skillRelativePath: string, agent: string) =>
-  invoke<ProjectSkillDocument>("get_project_skill_document", { projectId, skillRelativePath, agent });
+export const getProjectSkillDocument = (
+  projectId: string,
+  skillRelativePath: string,
+  agent: string,
+) =>
+  invoke<ProjectSkillDocument>("get_project_skill_document", {
+    projectId,
+    skillRelativePath,
+    agent,
+  });
 
-export const importProjectSkillToCenter = (projectId: string, skillRelativePath: string, agent: string) =>
-  invoke<void>("import_project_skill_to_center", { projectId, skillRelativePath, agent });
+export const importProjectSkillToCenter = (
+  projectId: string,
+  skillRelativePath: string,
+  agent: string,
+) => invoke<void>("import_project_skill_to_center", { projectId, skillRelativePath, agent });
 
 export const exportSkillToProject = (skillId: string, projectId: string, agents?: string[]) =>
   invoke<void>("export_skill_to_project", { skillId, projectId, agents: agents ?? null });
 
-export const updateProjectSkillToCenter = (projectId: string, skillRelativePath: string, agent: string) =>
-  invoke<void>("update_project_skill_to_center", { projectId, skillRelativePath, agent });
+export const updateProjectSkillToCenter = (
+  projectId: string,
+  skillRelativePath: string,
+  agent: string,
+) => invoke<void>("update_project_skill_to_center", { projectId, skillRelativePath, agent });
 
-export const updateProjectSkillFromCenter = (projectId: string, skillRelativePath: string, agent: string) =>
-  invoke<void>("update_project_skill_from_center", { projectId, skillRelativePath, agent });
+export const updateProjectSkillFromCenter = (
+  projectId: string,
+  skillRelativePath: string,
+  agent: string,
+) => invoke<void>("update_project_skill_from_center", { projectId, skillRelativePath, agent });
 
-export const toggleProjectSkill = (projectId: string, skillRelativePath: string, agent: string, enabled: boolean) =>
-  invoke<void>("toggle_project_skill", { projectId, skillRelativePath, agent, enabled });
+export const toggleProjectSkill = (
+  projectId: string,
+  skillRelativePath: string,
+  agent: string,
+  enabled: boolean,
+) => invoke<void>("toggle_project_skill", { projectId, skillRelativePath, agent, enabled });
 
 /** A vendored copy is only deleted with `wholeSkill`, which also removes every link to it. */
-export const deleteProjectSkill = (projectId: string, skillRelativePath: string, agent: string, wholeSkill = false) =>
-  invoke<void>("delete_project_skill", { projectId, skillRelativePath, agent, wholeSkill });
+export const deleteProjectSkill = (
+  projectId: string,
+  skillRelativePath: string,
+  agent: string,
+  wholeSkill = false,
+) => invoke<void>("delete_project_skill", { projectId, skillRelativePath, agent, wholeSkill });
 
-export const setProjectAgentKeys = (projectId: string, agentKeys: string[] | null) =>
+export const setProjectAgentKeys = (projectId: string, agentKeys: null | string[]) =>
   invoke<void>("set_project_agent_keys", { projectId, agentKeys });
 
 export const previewProjectAgentChange = (projectId: string, agentKeys: string[]) =>
@@ -915,11 +1007,34 @@ export const previewProjectAgentChange = (projectId: string, agentKeys: string[]
 export const applyProjectAgentChange = (projectId: string, agentKeys: string[]) =>
   invoke<SkillAgentOutcome[]>("apply_project_agent_change", { projectId, agentKeys });
 
-export const setProjectSkillAgents = (projectId: string, skillRelativePath: string, agentKeys: string[]) =>
-  invoke<SkillAgentOutcome>("set_project_skill_agents", { projectId, skillRelativePath, agentKeys });
+export const setProjectSkillAgents = (
+  projectId: string,
+  skillRelativePath: string,
+  agentKeys: string[],
+) =>
+  invoke<SkillAgentOutcome>("set_project_skill_agents", {
+    projectId,
+    skillRelativePath,
+    agentKeys,
+  });
 
 export const clearProjectSkillAgents = (projectId: string, skillRelativePath: string) =>
   invoke<SkillAgentOutcome>("clear_project_skill_agents", { projectId, skillRelativePath });
+
+/** A link in a project folder agents no longer deploy to. */
+export interface RetiredLink {
+  /** Project-relative path of the link. */
+  path: string;
+  /** Points at a library skill or the vendored copy, so the app may remove it. */
+  ours: boolean;
+}
+
+export const previewProjectRetiredLinks = (projectId: string) =>
+  invoke<RetiredLink[]>("preview_project_retired_links", { projectId });
+
+/** Removes the links that are ours; returns the links still there. */
+export const applyProjectRetiredLinks = (projectId: string) =>
+  invoke<RetiredLink[]>("apply_project_retired_links", { projectId });
 
 /** Only "link" is accepted; a project reaches copy mode by converting. */
 export const setProjectDeployMode = (projectId: string, deployMode: "link") =>
@@ -961,7 +1076,7 @@ export interface DirectoryEntry {
 
 export interface DirectoryListing {
   path: string;
-  parent: string | null;
+  parent: null | string;
   entries: DirectoryEntry[];
 }
 
@@ -977,8 +1092,10 @@ export interface RemoteHost {
   /** `user@host` or an `~/.ssh/config` alias. */
   ssh_target: string;
   /** Explicit CLI path on the remote; null resolves it like `manage-skills` does. */
-  cli_path: string | null;
+  cli_path: null | string;
   created_at: number;
+  /** Hosts list only: the CLI this app installed there is behind it. */
+  update_pending?: boolean;
 }
 
 export interface RemoteProbe {
@@ -988,20 +1105,185 @@ export interface RemoteProbe {
   app_version: string;
 }
 
+export type RemoteCliInstallStage = "checking" | "downloading" | "installing";
+
+export interface RemoteCliInstallProgress {
+  host_id: string;
+  stage: RemoteCliInstallStage;
+}
+
 export const remoteHostsList = () => invoke<RemoteHost[]>("remote_hosts_list");
 
 export const remoteHostAdd = (name: string, sshTarget: string, cliPath?: string) =>
   invoke<RemoteHost>("remote_host_add", { name, sshTarget, cliPath: cliPath || null });
 
-export const remoteHostUpdate = (hostId: string, name: string, sshTarget: string, cliPath?: string) =>
+export const remoteHostUpdate = (
+  hostId: string,
+  name: string,
+  sshTarget: string,
+  cliPath?: string,
+) =>
   invoke<RemoteHost>("remote_host_update", { hostId, name, sshTarget, cliPath: cliPath || null });
 
-export const remoteHostRemove = (hostId: string) =>
-  invoke<void>("remote_host_remove", { hostId });
+export const remoteHostRemove = (hostId: string) => invoke<void>("remote_host_remove", { hostId });
+
+// ── Hosts in Sync (each call opens a session of its own) ──
+
+/** A deploy key GitHub didn't take from the app: add it by hand, then prepare again. */
+export interface HostSyncPasteKey {
+  title: string;
+  key: string;
+  settings_url: string;
+  reason: string;
+}
+
+export interface HostSyncPrepared {
+  paste: HostSyncPasteKey | null;
+  url: null | string;
+}
+
+export interface HostSyncLeft {
+  /** GitHub refused to delete the key: delete this one under Settings > Deploy keys. */
+  delete_key_by_hand: null | string;
+  host_reached: boolean;
+}
+
+export interface HostSyncState {
+  host_id: string;
+  name: string;
+  key_title: string;
+  timer: boolean;
+  /** The host's `sync status`, when it answered. */
+  status: null | SyncStatus;
+  error: null | string;
+}
+
+// ── The Sync screen (SID-112) ──
+
+/** A host's Sync state, as `sync status` reports it. */
+export type SyncStateKey =
+  | "needs_review"
+  | "not_set_up"
+  | "offline"
+  | "paused"
+  | "up_to_date"
+  | "update_required";
+
+export interface SyncConflict {
+  skill_id: string;
+  name: string;
+  this_host: string;
+  other_host: string;
+}
+
+/** An instruction or MCP changed on two hosts, recorded in Sync. */
+export interface ResourceConflict {
+  key: string;
+  kind: "instructions" | "mcps";
+  name: string;
+  /** The host whose version Sync kept, and the host with the other one. */
+  this_host: string;
+  other_host: string;
+}
+
+/** A preset renamed apart from another host's preset with the same name. */
+export interface SameNamePreset {
+  preset_id: string;
+  name: string;
+  /** The preset that kept the name. */
+  other_id: string;
+  other_name: string;
+}
+
+export interface EditedCopy {
+  skill_id: string;
+  name: string;
+  agent: string;
+  /** The skill left this agent, rather than changed in Sync. */
+  left: boolean;
+}
+
+export interface SyncStatus {
+  state: SyncStateKey;
+  reason: null | string;
+  host: string;
+  remote: null | string;
+  last_sync: null | number;
+  conflicts: SyncConflict[];
+  resource_conflicts: ResourceConflict[];
+  same_name_presets: SameNamePreset[];
+  edited_here: EditedCopy[];
+  version: string;
+  format: number;
+}
+
+/** One entry of a host's agent log (an `agent_*` audit entry). */
+export interface AgentLogEntry {
+  id: number;
+  ts: number;
+  action: string;
+  skill_id: null | string;
+  skill_name: null | string;
+  tool: null | string;
+  success: boolean;
+  detail: null | string;
+}
+
+export interface JoinItem {
+  kind: "agent" | "instruction" | "mcp" | "preset" | "skill";
+  name: string;
+}
+
+export interface JoinPreview {
+  remote_empty: boolean;
+  local_empty: boolean;
+  adds: JoinItem[];
+  replaced: JoinItem[];
+  active_preset: null | string;
+}
+
+/** Arguments of a Sync screen command: ids, names and flags. */
+export type SyncCallArgs = Record<string, boolean | null | string>;
+
+/** Run a Sync screen command on this computer (`hostId` null) or on a host. */
+export const syncCall = <T>(hostId: null | string, command: string, args: SyncCallArgs = {}) =>
+  hostId === null
+    ? invokeLocal<T>("sync_screen_call", { command, args })
+    : invokeLocal<T>("host_sync_call", { hostId, command, args });
+
+export const hostSyncPreview = (hostId: string) =>
+  invokeLocal<JoinPreview>("host_sync_preview", { hostId });
+
+export const hostSyncJoin = (hostId: string) =>
+  invokeLocal<{ preview: JoinPreview; timer: { installed: boolean; warning: null | string } }>(
+    "host_sync_join",
+    { hostId },
+  );
+
+export const hostSyncPrepare = (hostId: string, pasted = false) =>
+  invokeLocal<HostSyncPrepared>("host_sync_prepare", { hostId, pasted });
+
+export const hostSyncLeave = (hostId: string) =>
+  invokeLocal<HostSyncLeft>("host_sync_leave", { hostId });
+
+export const hostSyncStatusAll = () => invokeLocal<HostSyncState[]>("host_sync_status_all");
+
+/** Why a host's Sync is stuck, or null when it is fine. */
+export function hostSyncProblem(status: HostSyncState["status"]): null | string {
+  if (!status || !["needs_review", "update_required", "offline"].includes(status.state)) {
+    return null;
+  }
+
+  return status.reason ?? status.state;
+}
 
 /** Rejects with the reason the host cannot be used (unreachable, no CLI, not POSIX). */
 export const remoteHostProbe = (hostId: string) =>
   invoke<RemoteProbe>("remote_host_probe", { hostId });
+
+/** Install this app's matching CLI on a host; always runs on this computer. */
+export const remoteHostInstallCli = (hostId: string) =>
+  invokeLocal<RemoteHost>("remote_host_install_cli", { hostId });
 
 // ── Remote session (one live `serve --stdio` connection) ──
 
@@ -1015,8 +1297,20 @@ export interface HostSessionInfo {
   base_dir: string;
 }
 
-/** Rejects when the host is unreachable, has no CLI, or runs another version. */
-export const remoteHostConnect = (hostId: string) =>
-  invoke<HostSessionInfo>("remote_host_connect", { hostId });
+/**
+ * Installs this app's CLI first when the host runs an older one. Rejects when
+ * the host is unreachable, has no CLI, or cannot take this version.
+ */
+export const remoteHostConnect = (hostId: string, select?: boolean) =>
+  select === undefined
+    ? invoke<HostSessionInfo>("remote_host_connect", { hostId })
+    : invoke<HostSessionInfo>("remote_host_connect", { hostId, select });
 
-export const remoteHostDisconnect = () => invoke<void>("remote_host_disconnect");
+export const remoteHostDisconnect = (hostId?: string) =>
+  invoke<void>("remote_host_disconnect", { hostId: hostId ?? null });
+
+/** Existing app-session connections, without opening a connection or restoring results. */
+export const remoteHostRetained = () => invoke<string[]>("remote_host_retained");
+
+export const remoteHostRelease = (hostId: string) =>
+  invoke<void>("remote_host_release", { hostId });

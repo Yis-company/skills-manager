@@ -3,9 +3,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
+use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt};
 
 pub mod commands;
 pub mod core;
+pub mod shutdown;
 
 /// Shared flag: when true, CloseRequested should NOT be prevented.
 pub static QUITTING: AtomicBool = AtomicBool::new(false);
@@ -22,7 +24,7 @@ static TRAY_PRESET_APPLY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// tray menu can render a disabled "Checking for updates..." label.
 static TRAY_CHECK_UPDATES_RUNNING: AtomicBool = AtomicBool::new(false);
 
-const MAIN_TRAY_ID: &str = "main-tray";
+const MAIN_TRAY_ID: &str = "skills-manager-tray";
 const TRAY_PRESET_ADD_PREFIX: &str = "tray-preset-add:";
 const TRAY_PRESET_REMOVE_PREFIX: &str = "tray-preset-remove:";
 const TRAY_OPEN_UPDATES_ID: &str = "tray-open-updates";
@@ -48,7 +50,7 @@ fn is_tray_icon_enabled(store: &Arc<core::skill_store::SkillStore>) -> bool {
     parse_bool_setting(value, true)
 }
 
-fn restore_main_window(app: &tauri::AppHandle) {
+fn restore_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let app_for_main = app.clone();
     if let Err(err) = app.run_on_main_thread(move || {
         #[cfg(target_os = "macos")]
@@ -82,14 +84,26 @@ fn restore_main_window(app: &tauri::AppHandle) {
     }
 }
 
-fn request_quit(app: &tauri::AppHandle) {
-    let app_for_main = app.clone();
-    if let Err(err) = app.run_on_main_thread(move || {
-        quit_app(&app_for_main);
-    }) {
-        log::error!("Failed to schedule quit on main thread: {err}");
-        // Fallback: attempt quit anyway.
-        quit_app(app);
+fn request_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    quit_app(app);
+}
+
+pub fn request_shutdown<R: tauri::Runtime>(app: &tauri::AppHandle<R>, target: shutdown::Target) {
+    let pending = app.state::<Arc<shutdown::Shutdown>>().request(target);
+    restore_main_window(app);
+    if let Err(error) = app.emit("shutdown-requested", pending) {
+        log::error!("Could not present shutdown request: {error}");
+    }
+}
+
+fn handle_native_exit<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    _code: Option<i32>,
+    prevent: impl FnOnce(),
+) {
+    if !app.state::<Arc<shutdown::Shutdown>>().committed() {
+        prevent();
+        request_shutdown(app, shutdown::Target::Quit);
     }
 }
 
@@ -225,12 +239,12 @@ fn format_status_line(data: &TrayMenuData) -> String {
 fn format_tooltip(data: &TrayMenuData) -> String {
     if data.update_count > 0 {
         format!(
-            "Skills Manager · {} skills · {} agents · {} updates",
+            "Agents Manager · {} skills · {} agents · {} updates",
             data.total_skills, data.coding_agent_count, data.update_count
         )
     } else {
         format!(
-            "Skills Manager · {} skills · {} agents",
+            "Agents Manager · {} skills · {} agents",
             data.total_skills, data.coding_agent_count
         )
     }
@@ -294,7 +308,7 @@ fn build_tray_menu_from_data<R: tauri::Runtime>(
 
     let menu = Menu::new(app)?;
 
-    let app_name = MenuItem::with_id(app, "tray-app-name", "Skills Manager", false, None::<&str>)?;
+    let app_name = MenuItem::with_id(app, "tray-app-name", "Agents Manager", false, None::<&str>)?;
     menu.append(&app_name)?;
 
     let status_line = MenuItem::with_id(
@@ -357,7 +371,7 @@ fn build_tray_menu_from_data<R: tauri::Runtime>(
 
     menu.append(&PredefinedMenuItem::separator(app)?)?;
 
-    let show_item = MenuItem::with_id(app, "show", "Open Skills Manager", true, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, "show", "Open Agents Manager", true, None::<&str>)?;
     menu.append(&show_item)?;
 
     let check_label = if data.check_updates_running {
@@ -480,32 +494,17 @@ fn apply_preset_from_tray<R: tauri::Runtime>(
                     return Ok(false);
                 }
             };
-            core::scenario_service::ensure_scenario_exists(&store_for_task, &preset_id_for_task)
-                .map_err(|e| e.to_string())?;
-            let skill_ids = store_for_task
-                .get_skill_ids_for_scenario(&preset_id_for_task)
-                .map_err(|e| e.to_string())?;
-            if skill_ids.is_empty() {
+            // A tray click switches the shared active preset (SID-98). There
+            // is always one active preset, so its own item does nothing.
+            if matches!(mode, core::scenario_service::BatchApplyMode::Remove) {
                 return Ok(false);
             }
-            let tool_keys: Vec<String> =
-                core::tool_adapters::enabled_installed_adapters(&store_for_task)
-                    .into_iter()
-                    .filter(|adapter| {
-                        matches!(adapter.category, core::tool_adapters::ToolCategory::Coding)
-                    })
-                    .map(|adapter| adapter.key)
-                    .collect();
-            if tool_keys.is_empty() {
-                return Ok(false);
+            let refusals =
+                core::scenario_service::apply_scenario_to_default(&store_for_task, &preset_id_for_task)
+                    .map_err(|e| e.to_string())?;
+            for refusal in refusals {
+                log::warn!("tray preset switch skipped a target: {refusal}");
             }
-            core::scenario_service::apply_skills_to_tools(
-                &store_for_task,
-                &skill_ids,
-                &tool_keys,
-                mode,
-            )
-            .map_err(|e| e.to_string())?;
             Ok(true)
         })
         .await;
@@ -632,30 +631,11 @@ fn open_skills_folder_from_tray<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     tauri::async_runtime::spawn_blocking(move || {
         let repo_path = core::central_repo::base_dir();
 
-        #[cfg(target_os = "macos")]
-        let mut cmd = std::process::Command::new("open");
-        #[cfg(target_os = "windows")]
-        let mut cmd = {
-            let mut c = std::process::Command::new("explorer");
-            use std::os::windows::process::CommandExt;
-            c.creation_flags(0x08000000);
-            c
-        };
-        #[cfg(target_os = "linux")]
-        let mut cmd = std::process::Command::new("xdg-open");
-
-        let status = cmd.arg(&repo_path).status();
-        match status {
-            Ok(_status) =>
-            {
-                #[cfg(not(target_os = "windows"))]
-                if !_status.success() {
-                    log::warn!(
-                        "Tray open folder: file manager exited with status: {}",
-                        _status
-                    );
-                }
+        match core::file_manager::open_dir(&repo_path) {
+            Ok(status) if core::file_manager::exit_is_failure(status.success()) => {
+                log::warn!("Tray open folder: file manager exited with status: {status}");
             }
+            Ok(_) => {}
             Err(err) => log::warn!("Tray open folder failed: {err}"),
         }
         let _ = app_handle;
@@ -768,7 +748,8 @@ pub fn set_tray_icon_enabled(app: &tauri::AppHandle, enabled: bool) -> Result<()
         .map_err(|e| format!("Failed to receive tray update result: {e}"))?
 }
 
-/// Quit the application cleanly: destroy the main window, then exit.
+/// Request a clean quit. The shared boundary decides, settles and saves
+/// before destroying the main window or closing retained host sessions.
 ///
 /// Do NOT signal our process group here (e.g. `kill(-pgid, SIGTERM)`).
 /// On Linux the app inherits the launcher's pgid — that may be the user's
@@ -776,12 +757,11 @@ pub fn set_tray_icon_enabled(app: &tauri::AppHandle, enabled: bool) -> Result<()
 /// (terminating the parent terminal and its sibling jobs). Either is
 /// catastrophic and not worth the convenience of auto-cleaning a stray
 /// `tauri dev` vite process.
-pub fn quit_app(app: &tauri::AppHandle) {
-    teardown_before_exit(app);
-    app.exit(0);
+pub fn quit_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    request_shutdown(app, shutdown::Target::Quit);
 }
 
-/// Restart the process, running the same teardown `quit_app` does.
+/// Request a restart through the same decision and teardown as quit.
 ///
 /// Called after an in-app update has replaced the bundle on disk. Reuses
 /// `teardown_before_exit` rather than restarting outright: skipping it would
@@ -796,13 +776,15 @@ pub fn quit_app(app: &tauri::AppHandle) {
 /// — but nothing enforces that ordering, and losing the race means the new
 /// instance sees a live singleton and exits immediately, taking the app down
 /// instead of restarting it. Going through the exit event closes the window.
-pub fn restart_app(app: &tauri::AppHandle) {
-    teardown_before_exit(app);
-    app.request_restart();
+pub fn restart_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    request_shutdown(app, shutdown::Target::Restart);
 }
 
-fn teardown_before_exit(app: &tauri::AppHandle) {
+fn teardown_before_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     QUITTING.store(true, Ordering::SeqCst);
+    let _ = app.save_window_state(
+        StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED | StateFlags::FULLSCREEN,
+    );
     if let Some(w) = app.get_webview_window("main") {
         if let Err(err) = w.destroy() {
             log::error!("Failed to destroy main window while quitting: {err}");
@@ -829,6 +811,7 @@ pub fn run() {
     let builder_start = Instant::now();
     tauri::Builder::default()
         .manage(store)
+        .manage(Arc::new(shutdown::Shutdown::default()))
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             restore_main_window(app);
         }))
@@ -837,6 +820,16 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    StateFlags::SIZE
+                        | StateFlags::POSITION
+                        | StateFlags::MAXIMIZED
+                        | StateFlags::FULLSCREEN,
+                )
+                .build(),
+        )
         .setup(move |app| {
             // Snapshot the builder->setup gap BEFORE doing any work in setup,
             // so the label reflects only the time Tauri spent constructing
@@ -868,6 +861,7 @@ pub fn run() {
 
             core::panic_log::install_panic_hook(app.handle().clone());
             let host = core::host::HostCtx {
+                operations: Arc::default(),
                 store: store_for_setup.clone(),
                 cancel: Arc::new(core::install_cancel::InstallCancelRegistry::new()),
                 events: Arc::new(core::host::TauriEvents(app.handle().clone())),
@@ -934,6 +928,15 @@ pub fn run() {
                 );
             });
 
+            // The first start after an update installs this build's CLI on
+            // every host whose installed one is behind. A host it cannot
+            // reach stays "Update pending" until the next start or connect.
+            let store_for_roll_out = store_for_setup.clone();
+            let events_for_roll_out = host.events.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                core::remote_install::roll_out(&store_for_roll_out, &*events_for_roll_out);
+            });
+
             let step = Instant::now();
             if is_tray_icon_enabled(&store_for_setup) {
                 ensure_tray_icon(app.handle())?;
@@ -963,11 +966,15 @@ pub fn run() {
             // roll back an interrupted sync apply before any background work
             // can touch the repo. Best-effort, never blocks startup.
             let store_for_merge_recovery = store_for_setup.clone();
+            let host_for_startup_apply = host.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 core::merge::recover_on_startup(
                     &store_for_merge_recovery,
                     &core::central_repo::skills_dir(),
                 );
+                // Deployed instructions and MCPs follow library changes made
+                // while the app was closed (SID-99).
+                core::sync_apply::reapply_resources(&host_for_startup_apply);
             });
 
             // Automatic backup (§3.4): debounced commit+push after central-repo
@@ -1003,8 +1010,18 @@ pub fn run() {
                     api.prevent_close();
                 }
             });
+            // A failed restore still shows the window at its default geometry.
+            if let Err(err) = win.restore_state(
+                StateFlags::SIZE
+                    | StateFlags::POSITION
+                    | StateFlags::MAXIMIZED
+                    | StateFlags::FULLSCREEN,
+            ) {
+                log::warn!("Failed to restore saved window state: {err}");
+            }
+            win.show()?;
             log::info!(
-                "startup: window handle + close hook in {} ms",
+                "startup: window handle + close hook + state restore in {} ms",
                 step.elapsed().as_millis()
             );
 
@@ -1016,6 +1033,16 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            shutdown::shutdown_request,
+            shutdown::install_app_update,
+            commands::resources::operation_request,
+            commands::resources::operation_results_request,
+            commands::resources::instructions_request,
+            commands::resources::mcps_request,
+            commands::resources::register_mcp_client,
+            commands::resources::resource_sync_request,
+            commands::projects::project_git_request,
+            commands::projects::skill_pr_request,
             // Tools
             commands::tools::get_tool_status,
             commands::tools::set_tool_enabled,
@@ -1027,6 +1054,7 @@ pub fn run() {
             commands::tools::set_custom_tool_project_path,
             commands::tools::reset_custom_tool_project_path,
             commands::tools::add_custom_tool,
+            commands::tools::set_custom_tool_icon,
             commands::tools::remove_custom_tool,
             // Skills
             commands::skills::get_managed_skills,
@@ -1034,8 +1062,12 @@ pub fn run() {
             commands::skills::get_skill_document,
             commands::skills::get_source_skill_document,
             commands::skills::get_skill_source_diff,
+            commands::skills::list_skill_files,
+            commands::skills::read_skill_file,
+            commands::skills::reveal_skill_folder,
             commands::skills::delete_managed_skill,
             commands::skills::delete_managed_skills,
+            commands::skills::create_skill,
             commands::skills::install_local,
             commands::skills::install_git,
             commands::skills::preview_git_install,
@@ -1058,6 +1090,7 @@ pub fn run() {
             // Sync
             commands::sync::sync_skill_to_tool,
             commands::sync::unsync_skill_from_tool,
+            commands::sync::resolve_edited_copy,
             commands::sync::get_skill_tool_toggles,
             commands::sync::set_skill_tool_toggle,
             // Scan
@@ -1072,6 +1105,7 @@ pub fn run() {
             commands::settings::set_settings,
             commands::settings::get_central_repo_path,
             commands::settings::get_central_repo_path_override,
+            commands::settings::get_central_repo_pending_path,
             commands::settings::get_central_repo_warnings,
             commands::settings::set_central_repo_path,
             commands::settings::open_central_repo_folder,
@@ -1103,8 +1137,7 @@ pub fn run() {
             commands::git_backup::git_backup_pull,
             commands::git_backup::git_backup_clone,
             commands::git_backup::git_backup_reclone,
-            commands::git_backup::git_backup_create_snapshot,
-            commands::git_backup::git_backup_list_versions,
+            commands::git_backup::git_backup_history,
             commands::git_backup::git_backup_restore_version,
             commands::git_backup::backup_device_name,
             commands::git_backup::backup_set_device_name,
@@ -1116,6 +1149,7 @@ pub fn run() {
             commands::projects::add_project,
             commands::projects::add_linked_workspace,
             commands::projects::remove_project,
+            commands::projects::reveal_project_folder,
             commands::projects::scan_projects,
             commands::projects::get_project_agent_targets,
             commands::projects::get_project_skills,
@@ -1131,6 +1165,8 @@ pub fn run() {
             commands::projects::apply_project_agent_change,
             commands::projects::set_project_skill_agents,
             commands::projects::clear_project_skill_agents,
+            commands::projects::preview_project_retired_links,
+            commands::projects::apply_project_retired_links,
             commands::projects::set_project_deploy_mode,
             commands::projects::preview_project_convert_to_copy,
             commands::projects::apply_project_convert_to_copy,
@@ -1151,6 +1187,7 @@ pub fn run() {
             commands::presets::delete_preset,
             commands::presets::switch_preset,
             commands::presets::apply_preset_to_default,
+            commands::presets::preview_preset_switch,
             commands::presets::apply_preset_to_coding_agents,
             commands::presets::add_skill_to_preset,
             commands::presets::remove_skill_from_preset,
@@ -1163,11 +1200,36 @@ pub fn run() {
             commands::remote_hosts::remote_host_add,
             commands::remote_hosts::remote_host_update,
             commands::remote_hosts::remote_host_remove,
+            commands::remote_hosts::host_sync_prepare,
+            commands::remote_hosts::host_sync_preview,
+            commands::remote_hosts::host_sync_join,
+            commands::remote_hosts::host_sync_leave,
+            commands::remote_hosts::host_sync_status_all,
+            commands::remote_hosts::host_sync_call,
+            commands::remote_hosts::sync_screen_call,
             commands::remote_hosts::remote_host_probe,
+            commands::remote_hosts::remote_host_install_cli,
             commands::remote_hosts::remote_host_connect,
             commands::remote_hosts::remote_host_disconnect,
+            commands::remote_hosts::remote_host_retained,
+            commands::remote_hosts::remote_host_release,
             commands::remote_hosts::remote_invoke,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(
+                &event,
+                tauri::RunEvent::Reopen {
+                    has_visible_windows: false,
+                    ..
+                }
+            ) {
+                restore_main_window(app);
+            }
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                handle_native_exit(app, code, || api.prevent_exit());
+            }
+        });
 }

@@ -1,26 +1,36 @@
+use std::io;
 use std::path::PathBuf;
 
-use app_lib::core::{app_state, central_repo, serve};
+use app_lib::core::{
+    app_state, central_repo, error::AppError, host::HostCtx, mcp_server, mcps, remote_host, serve,
+};
 use clap::{Args, Parser, Subcommand};
 
-use crate::args::{GitArgs, PresetArgs, RepoArgs, SkillsArgs, ToolsArgs};
-use crate::output::error_envelope;
+use crate::args::{GitArgs, PresetArgs, RepoArgs, RepoCommand, SkillsArgs, SyncArgs, ToolsArgs};
+use crate::output::{error_envelope, print_json};
 use crate::presets::run_presets;
 use crate::repo::{run_git, run_repo};
 use crate::skills::run_skills;
+use crate::sync::run_sync;
 use crate::tools::run_tools;
 
 mod args;
 mod output;
 mod presets;
+mod projects;
 mod repo;
 mod reports;
+mod resources;
 mod skills;
+mod sync;
 mod tools;
 
 #[derive(Parser, Debug)]
 #[command(name = "skills-manager-cli")]
-#[command(about = "Shared-core CLI for skills-manager", version)]
+#[command(
+    about = "Agents Manager CLI for skills, instructions and MCP configuration",
+    version
+)]
 struct Cli {
     #[arg(long, global = true)]
     json: bool,
@@ -40,12 +50,48 @@ enum Commands {
     #[command(name = "agents", visible_alias = "tools")]
     Tools(ToolsArgs),
     Skills(SkillsArgs),
+    /// Manage project-level skills.
+    Projects(projects::ProjectsArgs),
+    /// Manage instruction files, bundles and reviewed deployments.
+    Instructions(resources::ResourceArgs),
+    /// Manage MCP definitions and agent configurations.
+    Mcps(resources::ResourceArgs),
     #[command(alias = "scenarios")]
     Presets(PresetArgs),
+    /// Share this host's library and presets with other hosts through the
+    /// Sync remote.
+    Sync(SyncArgs),
+    /// The old step-by-step commands, now under `sync`.
+    #[command(hide = true)]
     Git(GitArgs),
     /// Answer the app's commands over stdin/stdout, for a Skills Manager app
     /// on another machine connected over ssh.
     Serve(ServeArgs),
+    /// Run a local MCP server on stdin/stdout for coding agents. Discovering
+    /// and inspecting a Project setup only read the library; applying one
+    /// writes.
+    Mcp(McpArgs),
+}
+
+#[derive(Args, Debug)]
+struct McpArgs {
+    #[command(subcommand)]
+    command: Option<McpCommand>,
+}
+
+#[derive(Subcommand, Debug)]
+enum McpCommand {
+    /// Register this CLI's MCP server in a coding agent's user configuration.
+    Register {
+        #[arg(long, value_enum)]
+        client: McpClient,
+    },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+enum McpClient {
+    Codex,
+    Claude,
 }
 
 #[derive(Args, Debug)]
@@ -93,6 +139,27 @@ fn main() {
 }
 
 fn run(cli: Cli) -> anyhow::Result<()> {
+    projects::reject_skills_root_for_projects(&cli)?;
+    if let Commands::Repo(RepoArgs {
+        command: command @ (RepoCommand::SetPath { .. } | RepoCommand::ResetPath),
+    }) = &cli.command
+    {
+        if cli.skills_root.is_some() || cli.base_dir.is_some() {
+            anyhow::bail!(
+                "repo set-path / reset-path cannot be combined with --skills-root or --base-dir"
+            );
+        }
+        let path = match command {
+            RepoCommand::SetPath { path } => Some(path.clone()),
+            RepoCommand::ResetPath => None,
+            RepoCommand::Status => unreachable!(),
+        };
+        central_repo::set_base_dir_override(path)?;
+        let store = app_state::initialize_cli_store_moving_repo()?;
+        print_json(&crate::repo::repo_status(&store), cli.json);
+        return Ok(());
+    }
+
     if let Some(skills_root) = &cli.skills_root {
         let base = central_repo::external_base_dir(skills_root);
         central_repo::set_runtime_base_dir_override(Some(base));
@@ -102,16 +169,77 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         central_repo::set_runtime_base_dir_override(Some(base_dir.clone()));
     }
 
-    let store = app_state::initialize_cli_store()?;
+    let read_only = matches!(&cli.command,
+        Commands::Instructions(args) | Commands::Mcps(args) if args.dry_run)
+        || matches!(&cli.command, Commands::Mcp(_));
+    let store = if read_only {
+        std::sync::Arc::new(
+            app_lib::core::skill_store::SkillStore::open_resource_read_only(
+                &central_repo::db_path(),
+            )?,
+        )
+    } else if matches!(&cli.command, Commands::Serve(_)) {
+        app_state::initialize_cli_store_moving_repo()?
+    } else {
+        app_state::initialize_cli_store()?
+    };
 
+    if matches!(&cli.command, Commands::Sync(_) | Commands::Git(_)) {
+        app_lib::core::git_backup_store::sync_engine_pref(&store);
+    }
     match cli.command {
         Commands::Repo(args) => run_repo(args, &store, cli.json),
         Commands::Tools(args) => run_tools(args, &store, cli.json),
+        Commands::Projects(args) => projects::run_projects(args, &store, cli.json),
         Commands::Skills(args) => run_skills(args, &store, cli.json),
+        Commands::Instructions(args) => resources::run("instructions", args, store, cli.json),
+        Commands::Mcps(args) => resources::run("mcps", args, store, cli.json),
         Commands::Presets(args) => run_presets(args, &store, cli.json),
-        Commands::Git(args) => run_git(args, &store, cli.skills_root.is_some(), cli.json),
+        Commands::Sync(args) => run_sync(args, &store, cli.json),
+        Commands::Git(args) => run_git(args, &store, cli.json),
         // stdout carries the protocol; nothing else may print there.
         Commands::Serve(_) => Ok(serve::serve_stdio(store)?),
+        Commands::Mcp(McpArgs {
+            command: Some(McpCommand::Register { client }),
+        }) => {
+            let client = match client {
+                McpClient::Codex => mcps::Client::Codex,
+                McpClient::Claude => mcps::Client::ClaudeCode,
+            };
+            // The stable launcher, so an update needs no new registration.
+            let command = app_lib::core::remote_install::stable_cli_path(
+                &std::env::current_exe()?.canonicalize()?,
+            );
+            let ctx = HostCtx::headless(store);
+            let report = mcps::register_self(&ctx, client, &command)?;
+            print_json(&report, cli.json);
+            Ok(())
+        }
+        Commands::Mcp(McpArgs { command: None }) => {
+            // Reading Sync status runs `git status`, which may otherwise
+            // refresh the library's index file.
+            std::env::set_var("GIT_OPTIONAL_LOCKS", "0");
+            drop(store);
+            let open_read_only = || {
+                app_lib::core::skill_store::SkillStore::open_resource_read_only(
+                    &central_repo::db_path(),
+                )
+                .map(|store| HostCtx::headless(std::sync::Arc::new(store)))
+                .map_err(|e| AppError::internal(format!("{e:#}")))
+            };
+            let open_writable = || {
+                app_state::initialize_cli_store()
+                    .map(HostCtx::headless)
+                    .map_err(|e| AppError::internal(format!("{e:#}")))
+            };
+            let server =
+                mcp_server::Server::new(&open_read_only, &open_writable, &remote_host::cli_command);
+            Ok(mcp_server::run(
+                io::stdin().lock(),
+                io::stdout().lock(),
+                &server,
+            )?)
+        }
     }
 }
 
@@ -119,6 +247,46 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use crate::args::{PresetCommand, SkillsCommand, ToolsCommand};
+    use app_lib::core::{skill_store::SkillStore, tool_service};
+    use tempfile::tempdir;
+
+    #[test]
+    fn agents_add_custom_registers_the_agent_and_rejects_a_duplicate() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("skills.db")).unwrap();
+        let skills = tmp.path().join("hermes-work/skills");
+        let args = |key: &str| match Cli::try_parse_from([
+            "skills-manager-cli",
+            "agents",
+            "add-custom",
+            key,
+            "--path",
+            skills.to_str().unwrap(),
+            "--name",
+            "Hermes Work",
+            "--project-path",
+            ".hermes/skills",
+        ])
+        .unwrap()
+        .command
+        {
+            Commands::Tools(args) => args,
+            other => panic!("unexpected command {other:?}"),
+        };
+
+        run_tools(args("hermes-work"), &store, true).unwrap();
+        let custom = tool_service::get_custom_tools(&store);
+        assert_eq!(custom.len(), 1);
+        assert_eq!(custom[0].key, "hermes-work");
+        assert_eq!(custom[0].display_name, "Hermes Work");
+        assert_eq!(
+            custom[0].project_relative_skills_dir.as_deref(),
+            Some(".hermes/skills")
+        );
+
+        assert!(run_tools(args("hermes-work"), &store, true).is_err());
+        assert_eq!(tool_service::get_custom_tools(&store).len(), 1);
+    }
 
     #[test]
     fn parses_agent_friendly_commands_and_aliases() {

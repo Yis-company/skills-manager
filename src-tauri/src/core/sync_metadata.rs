@@ -11,6 +11,7 @@ use super::central_repo;
 use super::repo_lock::RepoLock;
 use super::skill_metadata;
 use super::skill_store::{ScenarioRecord, SkillRecord, SkillStore};
+use super::tool_adapters::{self, CustomToolDef};
 
 const SCHEMA_VERSION: u32 = 1;
 const APP_MIN_VERSION: &str = "2.0.0";
@@ -36,6 +37,10 @@ pub struct SourceMeta {
 pub struct SkillMetaFile {
     pub schema_version: u32,
     pub skill_id: String,
+    /// Installed name, independent of the upstream SKILL.md. Optional for
+    /// snapshots written before names were persisted in sync metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub path: String,
     pub path_key: String,
     pub enabled: bool,
@@ -43,7 +48,7 @@ pub struct SkillMetaFile {
     pub source: SourceMeta,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScenarioMetaFile {
     pub schema_version: u32,
     pub scenario_id: String,
@@ -53,7 +58,7 @@ pub struct ScenarioMetaFile {
     pub sort_order: i32,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScenarioSkillMetaFile {
     pub schema_version: u32,
     pub scenario_id: String,
@@ -61,6 +66,22 @@ pub struct ScenarioSkillMetaFile {
     pub sort_order: i32,
     pub tools: BTreeMap<String, bool>,
 }
+
+/// Reindex refused: the metadata lists no skills while the central repo has
+/// skill directories (applying it would empty the library). Typed so startup
+/// can tell it apart from other failures.
+#[derive(Debug)]
+pub struct EmptySkillMetadata;
+
+impl std::fmt::Display for EmptySkillMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "sync metadata contains no skills, but the central repository contains skill directories",
+        )
+    }
+}
+
+impl std::error::Error for EmptySkillMetadata {}
 
 pub fn metadata_dir() -> PathBuf {
     central_repo::skills_dir().join(".skills-manager")
@@ -100,7 +121,14 @@ pub(crate) fn write_all_from_db_unlocked(store: &SkillStore) -> Result<()> {
     write_schema()?;
     write_skill_records_from_db(store)?;
     write_scenario_records_from_db(store)?;
+    write_active_preset_from_db(store)?;
+    write_agent_files(store)?;
     remove_stale_metadata_files(store)?;
+    let reviews = read_preset_review_file();
+    let live = preset_reviews(store)?;
+    if live != reviews {
+        write_preset_reviews_unlocked(&live)?;
+    }
     Ok(())
 }
 
@@ -122,9 +150,7 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
 
     let skills = read_skill_files()?;
     if skills.is_empty() && central_repo_has_valid_skill_dirs()? {
-        bail!(
-            "sync metadata contains no skills, but the central repository contains skill directories"
-        );
+        return Err(EmptySkillMetadata.into());
     }
     ensure_unique_path_keys(&skills)?;
 
@@ -172,11 +198,22 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "unknown-skill".to_string());
-        let name = parsed
-            .name
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(inferred_name);
         let previous = existing_by_id.get(&meta.skill_id);
+        let name = meta
+            .name
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                // A legacy DB name is a local migration hint, not authority
+                // over a path moved by a remote snapshot. New snapshots carry
+                // custom names explicitly and do not need this fallback.
+                previous
+                    .filter(|s| Path::new(&s.central_path) == skill_dir)
+                    .map(|s| s.name.clone())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| parsed.name.filter(|s| !s.trim().is_empty()))
+            .unwrap_or(inferred_name);
         let source_ref = if matches!(meta.source.source_type.as_str(), "import" | "local") {
             previous.and_then(|s| s.source_ref.clone())
         } else {
@@ -217,11 +254,170 @@ pub(crate) fn reindex_from_metadata_unlocked(store: &SkillStore) -> Result<()> {
         store.set_tags_for_skill(&meta.skill_id, &meta.tags)?;
     }
 
+    reindex_agents(store)?;
     if has_complete_scenario_snapshot {
         store.replace_scenarios_from_metadata(&scenarios)?;
         store.replace_scenario_memberships_from_metadata(&memberships)?;
+        // The shared active preset (SID-98): every host switches to it.
+        if let Some(active) = read_active_preset_file() {
+            if scenarios
+                .iter()
+                .any(|s| s.scenario_id == active.scenario_id)
+                && store.get_active_scenario_id()?.as_deref() != Some(active.scenario_id.as_str())
+            {
+                store.set_active_scenario(&active.scenario_id)?;
+            }
+        }
     }
     Ok(())
+}
+
+/// The active preset, shared by every host in Sync (SID-98).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ActivePresetFile {
+    pub schema_version: u32,
+    pub scenario_id: String,
+}
+
+pub const ACTIVE_PRESET_FILE: &str = "active-preset.json";
+
+fn read_active_preset_file() -> Option<ActivePresetFile> {
+    let raw = fs::read_to_string(metadata_dir().join(ACTIVE_PRESET_FILE)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// A custom agent, shared by every host in Sync (SID-105).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentMetaFile {
+    pub schema_version: u32,
+    #[serde(flatten)]
+    pub agent: CustomToolDef,
+}
+
+pub const AGENTS_DIR: &str = "agents";
+
+/// Set once this host's own custom agents are in Sync.
+const SETTING_AGENTS_IN_SYNC: &str = "custom_agents_in_sync";
+
+/// Whether a custom agent key can name its file in Sync.
+pub fn valid_agent_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key.starts_with('.')
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn write_agent_files(store: &SkillStore) -> Result<()> {
+    let dir = metadata_dir().join(AGENTS_DIR);
+    let agents: Vec<CustomToolDef> = tool_adapters::custom_tools(store)
+        .into_iter()
+        .filter(|agent| valid_agent_key(&agent.key))
+        .collect();
+    for agent in &agents {
+        let file = AgentMetaFile {
+            schema_version: SCHEMA_VERSION,
+            agent: agent.clone(),
+        };
+        atomic_write_json(&dir.join(format!("{}.json", agent.key)), &file)?;
+    }
+    let keys = agents.into_iter().map(|agent| agent.key).collect();
+    remove_stale_json_files(&dir, &keys)?;
+    if store.get_setting(SETTING_AGENTS_IN_SYNC)?.is_none() {
+        store.set_setting(SETTING_AGENTS_IN_SYNC, "1")?;
+    }
+    Ok(())
+}
+
+/// Sync's custom agents become this host's. The first time, this host's own
+/// agents join them, matched by key, so none is lost (SID-105).
+fn reindex_agents(store: &SkillStore) -> Result<()> {
+    let dir = metadata_dir().join(AGENTS_DIR);
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let mut agents: Vec<CustomToolDef> = read_json_files::<AgentMetaFile>(dir)?
+        .into_iter()
+        .map(|file| file.agent)
+        .collect();
+    let mut local = tool_adapters::custom_tools(store);
+    if store.get_setting(SETTING_AGENTS_IN_SYNC)?.is_none() {
+        for agent in &local {
+            if !agents.iter().any(|a| a.key == agent.key) {
+                agents.push(agent.clone());
+            }
+        }
+        store.set_setting(SETTING_AGENTS_IN_SYNC, "1")?;
+    }
+    agents.sort_by(|a, b| a.key.cmp(&b.key));
+    local.sort_by(|a, b| a.key.cmp(&b.key));
+    if agents != local {
+        store.set_setting("custom_tools", &serde_json::to_string(&agents)?)?;
+    }
+    Ok(())
+}
+
+/// Presets the merge renamed apart from a same-name preset (SID-104), until
+/// someone reviews them: renamed preset id → the preset that kept the name.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct PresetReviewFile {
+    pub schema_version: u32,
+    pub same_name: BTreeMap<String, String>,
+}
+
+pub const PRESET_REVIEW_FILE: &str = "preset-review.json";
+
+fn read_preset_review_file() -> BTreeMap<String, String> {
+    fs::read(metadata_dir().join(PRESET_REVIEW_FILE))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<PresetReviewFile>(&raw).ok())
+        .map(|file| file.same_name)
+        .unwrap_or_default()
+}
+
+/// Same-name presets waiting for review whose presets both still exist.
+pub fn preset_reviews(store: &SkillStore) -> Result<BTreeMap<String, String>> {
+    let ids: HashSet<String> = store
+        .get_all_scenarios()?
+        .into_iter()
+        .map(|scenario| scenario.id)
+        .collect();
+    let mut reviews = read_preset_review_file();
+    reviews.retain(|renamed, kept| ids.contains(renamed) && ids.contains(kept));
+    Ok(reviews)
+}
+
+/// Write the review list; an empty one removes the file.
+pub(crate) fn write_preset_reviews_unlocked(reviews: &BTreeMap<String, String>) -> Result<()> {
+    let path = metadata_dir().join(PRESET_REVIEW_FILE);
+    if reviews.is_empty() {
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        return Ok(());
+    }
+    atomic_write_json(
+        &path,
+        &PresetReviewFile {
+            schema_version: SCHEMA_VERSION,
+            same_name: reviews.clone(),
+        },
+    )
+}
+
+fn write_active_preset_from_db(store: &SkillStore) -> Result<()> {
+    let path = metadata_dir().join(ACTIVE_PRESET_FILE);
+    match store.get_active_scenario_id()? {
+        Some(scenario_id) => atomic_write_json(
+            &path,
+            &ActivePresetFile {
+                schema_version: SCHEMA_VERSION,
+                scenario_id,
+            },
+        ),
+        None if path.exists() => Ok(fs::remove_file(path)?),
+        None => Ok(()),
+    }
 }
 
 #[allow(dead_code)]
@@ -273,10 +469,12 @@ fn ensure_metadata_dirs() -> Result<()> {
     Ok(())
 }
 
+// Scenario files are only ever written together with all of their
+// memberships (write_scenario_records_from_db), so scenarios/ alone marks a
+// complete snapshot. scenario-skills/ cannot be required: Git drops it once
+// the last membership in the library is removed (#553).
 fn metadata_has_complete_scenario_snapshot() -> bool {
-    metadata_dir().join("schema.json").is_file()
-        && metadata_dir().join("scenarios").is_dir()
-        && metadata_dir().join("scenario-skills").is_dir()
+    metadata_dir().join("schema.json").is_file() && metadata_dir().join("scenarios").is_dir()
 }
 
 fn write_skill_records_from_db(store: &SkillStore) -> Result<()> {
@@ -292,10 +490,12 @@ fn write_scenario_records_from_db(store: &SkillStore) -> Result<()> {
         write_scenario_file(&scenario)?;
         let skill_ids = store.get_skill_ids_for_scenario(&scenario.id)?;
         for (index, skill_id) in skill_ids.iter().enumerate() {
+            // Only explicit "off" choices sync; a missing toggle means on (SID-98).
             let tools = store
                 .get_scenario_skill_tool_toggles(&scenario.id, skill_id)?
                 .into_iter()
-                .map(|toggle| (toggle.tool, toggle.enabled))
+                .filter(|toggle| !toggle.enabled)
+                .map(|toggle| (toggle.tool, false))
                 .collect::<BTreeMap<_, _>>();
             let member = ScenarioSkillMetaFile {
                 schema_version: SCHEMA_VERSION,
@@ -399,6 +599,19 @@ fn remove_stale_json_files(dir: &Path, expected_stems: &HashSet<String>) -> Resu
 fn write_skill_file(skill: &SkillRecord, tags: &[String]) -> Result<()> {
     let path = relative_skill_path(&skill.central_path)?;
     let tags = sorted_tags(tags);
+    // Leave ordinary legacy metadata byte-for-byte unchanged: adding a
+    // redundant name would look like an edit in a three-way backup merge
+    // (and turn a remote deletion into a delete-vs-edit conflict).
+    let skill_dir = Path::new(&skill.central_path);
+    let inferred_name = skill_metadata::parse_skill_md(skill_dir)
+        .name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            skill_dir
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "unknown-skill".to_string())
+        });
     let source_ref = match skill.source_type.as_str() {
         "import" | "local" => None,
         _ => skill.source_ref.clone(),
@@ -406,6 +619,7 @@ fn write_skill_file(skill: &SkillRecord, tags: &[String]) -> Result<()> {
     let meta = SkillMetaFile {
         schema_version: SCHEMA_VERSION,
         skill_id: skill.id.clone(),
+        name: (skill.name != inferred_name).then(|| skill.name.clone()),
         path_key: path_key(&path),
         path,
         enabled: skill.enabled,
@@ -468,7 +682,7 @@ fn central_repo_has_valid_skill_dirs() -> Result<bool> {
         .into_iter()
         .filter_entry(|entry| {
             let name = entry.file_name().to_string_lossy();
-            name != ".git" && name != ".skills-manager"
+            name != ".git" && name != ".skills-manager" && name != ".agents-manager"
         })
     {
         let entry = entry?;
@@ -668,7 +882,7 @@ mod tests {
     fn test_repo() -> TestRepo {
         let lock = central_repo::test_base_dir_lock();
         let tmp = tempdir().unwrap();
-        let base = tmp.path().join("repo");
+        let base = tmp.path().canonicalize().unwrap().join("repo");
         central_repo::set_test_base_dir_override(Some(base.clone()));
         fs::create_dir_all(central_repo::skills_dir()).unwrap();
         let store = SkillStore::new(&base.join("test.db")).unwrap();
@@ -708,6 +922,107 @@ mod tests {
             last_checked_at: None,
             last_check_error: None,
         }
+    }
+
+    #[test]
+    fn installed_name_survives_reindex_update_and_restore() {
+        let repo = test_repo();
+        let source = repo._tmp.path().join("source");
+        fs::create_dir_all(&source).unwrap();
+        let original = "---\nname: upstream-name\ndescription: original\n---\n";
+        fs::write(source.join("SKILL.md"), original).unwrap();
+        let installed =
+            super::super::installer::install_from_local(&source, Some("my-custom-name")).unwrap();
+        let mut record = sample_skill("skill-1", &installed.central_path);
+        record.name = installed.name;
+        record.source_ref = Some(source.to_string_lossy().to_string());
+        repo.store.insert_skill(&record).unwrap();
+        write_all_from_db_unlocked(&repo.store).unwrap();
+
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+        assert_eq!(
+            repo.store.get_skill_by_id("skill-1").unwrap().unwrap().name,
+            "my-custom-name",
+            "restart must preserve the installed name"
+        );
+        assert_eq!(
+            fs::read_to_string(installed.central_path.join("SKILL.md")).unwrap(),
+            original
+        );
+
+        let dir = central_repo::skills_dir();
+        super::super::git_backup::init_repo_unlocked(&dir, "Test host").unwrap();
+        let snapshot = super::super::git_backup::sync_history(&dir, Some(1))
+            .unwrap()
+            .remove(0)
+            .commit;
+
+        // Updates replace content while retaining the installed name.
+        fs::write(
+            source.join("SKILL.md"),
+            "---\nname: new-upstream-name\ndescription: updated\n---\n",
+        )
+        .unwrap();
+        let result =
+            super::super::skill_update::reimport_local_skill_internal(&repo.store, "skill-1", None)
+                .unwrap();
+        assert!(result.pending_removals.is_empty());
+        assert_eq!(result.skill.name, "my-custom-name");
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+        let updated = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
+        assert_eq!(updated.name, "my-custom-name");
+        assert_eq!(updated.description.as_deref(), Some("updated"));
+
+        let restored = SkillStore::new(&central_repo::base_dir().join("restored.db")).unwrap();
+        reindex_from_metadata_unlocked(&restored).unwrap();
+        assert_eq!(
+            restored.get_skill_by_id("skill-1").unwrap().unwrap().name,
+            "my-custom-name"
+        );
+
+        super::super::git_backup::restore_snapshot_version_unlocked(&dir, &snapshot).unwrap();
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+        let after_restore = repo.store.get_skill_by_id("skill-1").unwrap().unwrap();
+        assert_eq!(after_restore.name, "my-custom-name");
+        assert_eq!(after_restore.description.as_deref(), Some("original"));
+        // Git may check out the snapshot with CRLF when core.autocrlf is enabled.
+        let restored = fs::read_to_string(installed.central_path.join("SKILL.md")).unwrap();
+        assert_eq!(restored.replace("\r\n", "\n"), original);
+    }
+
+    #[test]
+    fn legacy_metadata_preserves_existing_name_and_infers_for_fresh_restore() {
+        let repo = test_repo();
+        let dir = write_skill_dir("upstream-name");
+        let mut record = sample_skill("skill-1", &dir);
+        record.name = "my-custom-name".to_string();
+        repo.store.insert_skill(&record).unwrap();
+        write_all_from_db_unlocked(&repo.store).unwrap();
+        let path = metadata_dir().join("skills/skill-1.json");
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        legacy.as_object_mut().unwrap().remove("name");
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+        assert_eq!(
+            repo.store.get_skill_by_id("skill-1").unwrap().unwrap().name,
+            "my-custom-name"
+        );
+        let restored = SkillStore::new(&central_repo::base_dir().join("restored.db")).unwrap();
+        reindex_from_metadata_unlocked(&restored).unwrap();
+        assert_eq!(
+            restored.get_skill_by_id("skill-1").unwrap().unwrap().name,
+            "upstream-name"
+        );
+
+        // The next metadata write upgrades legacy snapshots for future restores.
+        write_all_from_db_unlocked(&repo.store).unwrap();
+        reindex_from_metadata_unlocked(&restored).unwrap();
+        assert_eq!(
+            restored.get_skill_by_id("skill-1").unwrap().unwrap().name,
+            "my-custom-name"
+        );
     }
 
     #[test]
@@ -796,6 +1111,65 @@ mod tests {
         assert_eq!(
             after.updated_at, 1_000_000,
             "updated_at must not change when skill content is unchanged"
+        );
+    }
+
+    fn insert_preset_with_member(store: &SkillStore, scenario_id: &str, skill_id: &str) {
+        store
+            .insert_scenario(&ScenarioRecord {
+                id: scenario_id.to_string(),
+                name: scenario_id.to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        store.add_skill_to_scenario(scenario_id, skill_id).unwrap();
+    }
+
+    #[test]
+    fn reindex_clears_memberships_when_last_membership_file_is_gone() {
+        let repo = test_repo();
+        let skill_dir = write_skill_dir("member-skill");
+        repo.store
+            .insert_skill(&sample_skill("skill-1", &skill_dir))
+            .unwrap();
+        insert_preset_with_member(&repo.store, "preset-1", "skill-1");
+        write_all_from_db_unlocked(&repo.store).unwrap();
+
+        // Another device removed the last membership in the library. Git
+        // does not track empty directories, so the pulled tree has no
+        // scenario-skills/ at all while scenarios/ is still there (#553).
+        fs::remove_dir_all(metadata_dir().join("scenario-skills")).unwrap();
+
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+
+        let members = repo.store.get_skill_ids_for_scenario("preset-1").unwrap();
+        assert!(members.is_empty(), "stale membership survived: {members:?}");
+        assert_eq!(repo.store.get_all_scenarios().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn reindex_keeps_presets_when_snapshot_has_no_scenario_metadata() {
+        let repo = test_repo();
+        let skill_dir = write_skill_dir("member-skill");
+        repo.store
+            .insert_skill(&sample_skill("skill-1", &skill_dir))
+            .unwrap();
+        insert_preset_with_member(&repo.store, "preset-1", "skill-1");
+        // Writes schema.json and skills/ only: the snapshot says nothing
+        // about presets, so it must not wipe them.
+        ensure_skill_metadata_unlocked(&repo.store, "skill-1").unwrap();
+        assert!(!metadata_dir().join("scenarios").exists());
+
+        reindex_from_metadata_unlocked(&repo.store).unwrap();
+
+        assert_eq!(repo.store.get_all_scenarios().unwrap().len(), 1);
+        assert_eq!(
+            repo.store.get_skill_ids_for_scenario("preset-1").unwrap(),
+            vec!["skill-1".to_string()]
         );
     }
 

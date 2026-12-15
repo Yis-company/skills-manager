@@ -1,14 +1,20 @@
-import { useEffect, useState } from "react";
-import { X, AlertTriangle } from "lucide-react";
+import { type ReactNode, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+
+import { getErrorMessage } from "../lib/error";
+import { Modal } from "./Modal";
 
 interface Props {
   open: boolean;
   title?: string;
   message: string;
   details?: string[];
+  /** Extra choices shown under the message, such as a checkbox. */
+  children?: ReactNode;
   confirmLabel?: string;
+  cancelLabel?: string;
   tone?: "danger" | "warning";
+  lockWhilePending?: boolean;
   onClose: () => void;
   onConfirm: () => Promise<void>;
 }
@@ -18,88 +24,90 @@ export function ConfirmDialog({
   title,
   message,
   details,
+  children,
   confirmLabel,
+  cancelLabel,
   tone = "danger",
+  lockWhilePending = false,
   onClose,
   onConfirm,
 }: Props) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
 
-  // Escape closes the dialog, except while the confirmed action is running.
-  useEffect(() => {
-    if (!open || loading) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, loading, onClose]);
+  const submitting = useRef(false);
+  const [error, setError] = useState<null | string>(null);
 
-  if (!open) return null;
+  const close = () => {
+    setError(null);
+    onClose();
+  };
 
   const handleConfirm = async () => {
+    if (submitting.current) return;
+    submitting.current = true;
+    setError(null);
     setLoading(true);
+
     try {
       await onConfirm();
-      onClose();
+      close();
+    } catch (error) {
+      setError(getErrorMessage(error, t("common.error")));
     } finally {
+      submitting.current = false;
       setLoading(false);
     }
   };
 
   return (
-    // The panel is capped so the footer buttons stay reachable (#430). The cap
-    // divides by --app-scale because the text-size setting applies `zoom` to
-    // <html> and zoom does not scale vh: a bare 85vh renders at 102% of the
-    // viewport on the largest size. Same compensation as html/body in index.css.
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative bg-surface border border-border rounded-xl w-full max-w-sm p-5 shadow-2xl flex flex-col max-h-[calc(85vh/var(--app-scale))]">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-[13px] font-semibold text-primary flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-400" />
-            {title || t("common.confirm")}
-          </h2>
-          <button onClick={onClose} className="text-muted hover:text-secondary p-1 rounded transition-colors outline-none">
-            <X className="w-4 h-4" />
-          </button>
+    <Modal
+      open={open}
+      title={title || t("common.confirm")}
+      locked={loading && lockWhilePending}
+      escapeDisabled={loading}
+      onClose={close}
+    >
+      {error && (
+        <p role="alert" className="mb-3 text-[13px] text-red-600 dark:text-red-300">
+          {error}
+        </p>
+      )}
+      <p className="mb-5 text-[13px] text-tertiary">{message}</p>
+      {details && details.length > 0 ? (
+        <div className="mb-5 flex min-h-0 flex-wrap gap-2 overflow-y-auto">
+          {details.map((detail) => (
+            <span
+              key={detail}
+              className="rounded-full border border-border-subtle bg-bg-secondary px-2.5 py-1 text-[13px] text-secondary"
+            >
+              {detail}
+            </span>
+          ))}
         </div>
+      ) : null}
+      {children ? <div className="mb-5">{children}</div> : null}
 
-        <p className="text-[13px] text-tertiary mb-5">{message}</p>
-        {details && details.length > 0 ? (
-          <div className="mb-5 flex flex-wrap gap-2 overflow-y-auto min-h-0">
-            {details.map((detail) => (
-              <span
-                key={detail}
-                className="rounded-full border border-border-subtle bg-bg-secondary px-2.5 py-1 text-[13px] text-secondary"
-              >
-                {detail}
-              </span>
-            ))}
-          </div>
-        ) : null}
-
-        <div className="flex justify-end gap-2">
-          <button
-            onClick={onClose}
-            className="px-3 py-1.5 rounded-lg text-[13px] font-medium text-tertiary hover:text-secondary hover:bg-surface-hover transition-colors outline-none"
-          >
-            {t("common.cancel")}
-          </button>
-          <button
-            onClick={handleConfirm}
-            disabled={loading}
-            className={
-              tone === "warning"
-                ? "px-3 py-1.5 rounded-lg bg-accent-dark hover:bg-accent text-white text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-accent-border outline-none"
-                : "px-3 py-1.5 rounded-lg bg-red-600/90 hover:bg-red-500 text-white text-[13px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-red-500/50 outline-none"
-            }
-          >
-            {loading ? t("common.loading") : confirmLabel || t("common.delete")}
-          </button>
-        </div>
+      <div className="flex justify-end gap-2">
+        <button
+          onClick={close}
+          disabled={loading && lockWhilePending}
+          className="rounded-lg px-3 py-1.5 text-[13px] font-medium text-tertiary outline-none transition-colors hover:bg-surface-hover hover:text-secondary"
+        >
+          {cancelLabel || t("common.cancel")}
+        </button>
+        <button
+          onClick={handleConfirm}
+          disabled={loading}
+          className={
+            tone === "warning"
+              ? "rounded-lg border border-accent-border bg-accent-dark px-3 py-1.5 text-[13px] font-medium text-white outline-none transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+              : "rounded-lg border border-red-500/50 bg-red-600/90 px-3 py-1.5 text-[13px] font-medium text-white outline-none transition-colors hover:bg-red-500 disabled:cursor-not-allowed disabled:opacity-50"
+          }
+        >
+          {loading ? t("common.loading") : confirmLabel || t("common.delete")}
+        </button>
       </div>
-    </div>
+    </Modal>
   );
 }

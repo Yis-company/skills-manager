@@ -1,9 +1,9 @@
-use std::path::PathBuf;
+use std::path::Path;
 use tauri::{AppHandle, State};
 
 use crate::core::{
-    error::AppError, host::HostCtx, scenario_service, skill_store::SkillStore, sync_engine,
-    sync_metadata, tool_adapters, tool_service,
+    error::AppError, host::HostCtx, scenario_service, skill_store::SkillStore, sync_apply,
+    sync_engine, sync_metadata, tool_adapters, tool_service,
 };
 use serde::Serialize;
 
@@ -14,6 +14,9 @@ pub struct SkillToolToggleDto {
     pub installed: bool,
     pub globally_enabled: bool,
     pub enabled: bool,
+    /// A target exists on this host. A missing preset toggle defaults to
+    /// enabled even when the skill has never been added to this agent.
+    pub deployed: bool,
 }
 
 fn disabled_tools(store: &SkillStore) -> Vec<String> {
@@ -65,30 +68,44 @@ pub fn sync_skill_to_tool_core(
 ) -> Result<(), AppError> {
     let store = ctx.store.clone();
     let outcome = (|| -> Result<(), AppError> {
+        // Adding directly changes no toggle: it stays on this host until the
+        // next switch (SID-98).
         sync_skill_to_tool_internal(&store, &skill_id, &tool)?;
-
-        if let Ok(Some(active_id)) = store.get_active_scenario_id() {
-            let skill_ids = store
-                .get_skill_ids_for_scenario(&active_id)
-                .map_err(AppError::db)?;
-            if skill_ids.contains(&skill_id) {
-                let adapter_keys: Vec<String> = tool_adapters::enabled_installed_adapters(&store)
-                    .iter()
-                    .map(|a| a.key.clone())
-                    .collect();
-                store
-                    .ensure_scenario_skill_tool_defaults(&active_id, &skill_id, &adapter_keys)
-                    .map_err(AppError::db)?;
-                store
-                    .set_scenario_skill_tool_enabled(&active_id, &skill_id, &tool, true)
-                    .map_err(AppError::db)?;
-            }
-        }
 
         Ok(())
     })();
     log_sync_outcome(&store, "enable", &skill_id, &tool, outcome.as_ref());
     outcome
+}
+
+/// "Use Sync version" (`keep_mine` false) or "Keep my edit" for a copy
+/// flagged "Edited here" (SID-99).
+#[tauri::command]
+pub async fn resolve_edited_copy(
+    app: AppHandle,
+    skill_id: String,
+    tool: String,
+    keep_mine: bool,
+    ctx: State<'_, HostCtx>,
+) -> Result<(), AppError> {
+    let ctx = ctx.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        resolve_edited_copy_core(&ctx, skill_id, tool, keep_mine)
+    })
+    .await?;
+    if result.is_ok() {
+        schedule_tray_refresh(&app);
+    }
+    result
+}
+
+pub fn resolve_edited_copy_core(
+    ctx: &HostCtx,
+    skill_id: String,
+    tool: String,
+    keep_mine: bool,
+) -> Result<(), AppError> {
+    sync_apply::resolve_edited_copy(&ctx.store, &skill_id, &tool, keep_mine)
 }
 
 #[tauri::command]
@@ -115,77 +132,34 @@ pub fn unsync_skill_from_tool_core(
     tool: String,
 ) -> Result<(), AppError> {
     let store = ctx.store.clone();
-    let outcome = (|| -> Result<(), AppError> {
-        let targets = store
-            .get_targets_for_skill(&skill_id)
-            .map_err(AppError::db)?;
-
-        // Toggling a skill off is the GUI twin of `skills undeploy`, so it
-        // needs the same protection: the row says we deployed here, but if
-        // the user has since replaced our artifact with content of their
-        // own, that content is not ours to delete (#363).
-        if let Some(target) = targets.iter().find(|t| t.tool == tool) {
-            let target_path = PathBuf::from(&target.target_path);
-            // Several tools can resolve to one skills directory, so this
-            // exact path may still be deployed for another (skill, tool)
-            // that is staying. `apply_remove` has this survivor check;
-            // without it here, switching agent A off deletes agent B's
-            // live deployment.
-            let still_referenced = store
-                .get_all_targets()
-                .map_err(AppError::db)?
-                .into_iter()
-                .any(|other| {
-                    other.target_path == target.target_path
-                        && !(other.skill_id == skill_id && other.tool == tool)
-                });
-            if still_referenced {
-                log::debug!(
-                    "unsync: keeping {} (still referenced by another target)",
-                    target_path.display()
-                );
-            } else {
-                match sync_engine::remove_recorded_target(&target_path, &target.mode) {
-                    Ok(true) => {}
-                    Ok(false) => log::warn!(
-                        "unsync: preserving {} — no longer matches its recorded {} deployment; \
-                         removing the record only",
-                        target_path.display(),
-                        target.mode
-                    ),
-                    Err(e) => {
-                        log::warn!("unsync: failed to remove {}: {e}", target_path.display())
-                    }
-                }
-            }
-        }
-
-        store
-            .delete_target(&skill_id, &tool)
-            .map_err(AppError::db)?;
-
-        if let Ok(Some(active_id)) = store.get_active_scenario_id() {
-            let skill_ids = store
-                .get_skill_ids_for_scenario(&active_id)
-                .map_err(AppError::db)?;
-            if skill_ids.contains(&skill_id) {
-                let adapter_keys: Vec<String> = tool_adapters::enabled_installed_adapters(&store)
-                    .iter()
-                    .map(|a| a.key.clone())
-                    .collect();
-                store
-                    .ensure_scenario_skill_tool_defaults(&active_id, &skill_id, &adapter_keys)
-                    .map_err(AppError::db)?;
-                store
-                    .set_scenario_skill_tool_enabled(&active_id, &skill_id, &tool, false)
-                    .map_err(AppError::db)?;
-            }
-        }
-
-        Ok(())
-    })();
+    let outcome = unsync_skill_from_tool_internal(&ctx.store, &skill_id, &tool);
     log_sync_outcome(&store, "disable", &skill_id, &tool, outcome.as_ref());
     outcome
+}
+
+fn unsync_skill_from_tool_internal(
+    store: &SkillStore,
+    skill_id: &str,
+    tool: &str,
+) -> Result<(), AppError> {
+    let rows = store.get_all_targets().map_err(AppError::db)?;
+    if let Some(target) = rows
+        .iter()
+        .find(|row| row.skill_id == skill_id && row.tool == tool)
+    {
+        let path = Path::new(&target.target_path);
+        let mut memo = std::collections::HashMap::new();
+        let key = scenario_service::ownership_key(path, &mut memo);
+        let shared = rows.iter().any(|other| {
+            (other.skill_id != skill_id || other.tool != tool)
+                && scenario_service::ownership_key(Path::new(&other.target_path), &mut memo) == key
+        });
+        if !shared {
+            sync_engine::remove_recorded_target(path, &target.mode)
+                .map_err(|e| AppError::io(format!("failed to remove {}: {e}", path.display())))?;
+        }
+    }
+    store.delete_target(skill_id, tool).map_err(AppError::db)
 }
 
 fn log_sync_outcome(
@@ -209,6 +183,49 @@ fn log_sync_outcome(
         Err(e) => draft.fail(e.to_string()),
     };
     store.log_audit(draft);
+}
+
+fn build_skill_tool_toggles(
+    store: &SkillStore,
+    preset_id: &str,
+    skill_id: &str,
+) -> Result<Vec<SkillToolToggleDto>, AppError> {
+    let disabled = disabled_tools(store);
+    let all_adapters = tool_adapters::all_tool_adapters(store);
+    // A missing toggle means on (SID-98); only explicit choices are stored.
+    let off: std::collections::HashSet<String> = store
+        .get_disabled_tools_for_scenario_skill(preset_id, skill_id)
+        .map_err(AppError::db)?
+        .into_iter()
+        .collect();
+
+    let deployed_tools: std::collections::HashSet<String> = store
+        .get_targets_for_skill(skill_id)
+        .map_err(AppError::db)?
+        .into_iter()
+        .map(|target| target.tool)
+        .collect();
+
+    Ok(all_adapters
+        .into_iter()
+        .map(|adapter| {
+            let globally_enabled = !disabled.contains(&adapter.key);
+            let available = adapter.is_installed() && globally_enabled;
+            SkillToolToggleDto {
+                // Unavailable tools are always presented as disabled in UI.
+                enabled: if available {
+                    !off.contains(&adapter.key)
+                } else {
+                    false
+                },
+                deployed: deployed_tools.contains(&adapter.key),
+                tool: adapter.key.clone(),
+                display_name: adapter.display_name.clone(),
+                installed: adapter.is_installed(),
+                globally_enabled,
+            }
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -237,44 +254,7 @@ pub fn get_skill_tool_toggles_core(
         return Err(AppError::not_found("Skill is not enabled in this preset"));
     }
 
-    let disabled = disabled_tools(&store);
-    let all_adapters = tool_adapters::all_tool_adapters(&store);
-    let default_enabled_keys: Vec<String> = all_adapters
-        .iter()
-        .filter(|adapter| adapter.is_installed() && !disabled.contains(&adapter.key))
-        .map(|adapter| adapter.key.clone())
-        .collect();
-    store
-        .ensure_scenario_skill_tool_defaults(&preset_id, &skill_id, &default_enabled_keys)
-        .map_err(AppError::db)?;
-
-    let toggles = store
-        .get_scenario_skill_tool_toggles(&preset_id, &skill_id)
-        .map_err(AppError::db)?;
-    let enabled_map: std::collections::HashMap<String, bool> = toggles
-        .into_iter()
-        .map(|toggle| (toggle.tool, toggle.enabled))
-        .collect();
-
-    Ok(all_adapters
-        .into_iter()
-        .map(|adapter| {
-            let globally_enabled = !disabled.contains(&adapter.key);
-            let available = adapter.is_installed() && globally_enabled;
-            SkillToolToggleDto {
-                // Unavailable tools are always presented as disabled in UI.
-                enabled: if available {
-                    enabled_map.get(&adapter.key).copied().unwrap_or(false)
-                } else {
-                    false
-                },
-                tool: adapter.key.clone(),
-                display_name: adapter.display_name.clone(),
-                installed: adapter.is_installed(),
-                globally_enabled,
-            }
-        })
-        .collect())
+    build_skill_tool_toggles(&store, &preset_id, &skill_id)
 }
 
 #[tauri::command]
@@ -347,16 +327,7 @@ pub fn set_skill_tool_toggle_core(
         if enabled {
             sync_skill_to_tool_internal(&store, &skill_id, &tool)?;
         } else {
-            let targets = store
-                .get_targets_for_skill(&skill_id)
-                .map_err(AppError::db)?;
-            if let Some(target) = targets.iter().find(|target| target.tool == tool) {
-                // Safe because the app currently guarantees a single active scenario.
-                sync_engine::remove_target(&PathBuf::from(&target.target_path)).ok();
-            }
-            store
-                .delete_target(&skill_id, &tool)
-                .map_err(AppError::db)?;
+            unsync_skill_from_tool_internal(&store, &skill_id, &tool)?;
         }
     }
 
@@ -366,10 +337,61 @@ pub fn set_skill_tool_toggle_core(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::skill_store::SkillRecord;
+    use crate::core::central_repo;
+    use crate::core::host::NoopEvents;
+    use crate::core::skill_store::{ScenarioRecord, SkillRecord, SkillTargetRecord};
     use crate::core::tool_adapters::CustomToolDef;
     use std::fs;
+    use std::path::PathBuf;
+    use std::sync::MutexGuard;
     use tempfile::tempdir;
+
+    struct PresetToggleFixture {
+        _lock: MutexGuard<'static, ()>,
+        _tmp: tempfile::TempDir,
+        ctx: HostCtx,
+    }
+
+    impl Drop for PresetToggleFixture {
+        fn drop(&mut self) {
+            central_repo::set_test_base_dir_override(None);
+        }
+    }
+
+    fn preset_toggle_fixture() -> PresetToggleFixture {
+        let lock = central_repo::test_base_dir_lock();
+        let tmp = tempdir().unwrap();
+        let base = tmp.path().join("manager");
+        central_repo::set_test_base_dir_override(Some(base.clone()));
+        fs::create_dir_all(central_repo::skills_dir()).unwrap();
+
+        let store = SkillStore::new(&base.join("test.db")).unwrap();
+        configure_two_custom_tools_sharing_a_dir(&store, &tmp.path().join("agent-skills"));
+        let skill_dir = write_skill_dir(&central_repo::skills_dir(), "my-skill", "source");
+        store
+            .insert_skill(&sample_skill("s1", "my-skill", &skill_dir))
+            .unwrap();
+        store
+            .insert_scenario(&ScenarioRecord {
+                id: "preset".into(),
+                name: "Preset".into(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        store.add_skill_to_scenario("preset", "s1").unwrap();
+        store.set_active_scenario("preset").unwrap();
+        let ctx = HostCtx::for_tests(store, std::sync::Arc::new(NoopEvents));
+
+        PresetToggleFixture {
+            _lock: lock,
+            _tmp: tmp,
+            ctx,
+        }
+    }
 
     fn sample_skill(id: &str, name: &str, central_path: &std::path::Path) -> SkillRecord {
         SkillRecord {
@@ -414,6 +436,7 @@ mod tests {
             skills_dir: target_base.to_string_lossy().to_string(),
             project_relative_skills_dir: None,
             category: Default::default(),
+            icon: None,
         }];
         store
             .set_setting(
@@ -438,14 +461,20 @@ mod tests {
     /// single filesystem object be claimed by several `skill_targets` rows
     /// (the table is unique on `(skill_id, tool)`, not on `target_path`).
     fn configure_two_custom_tools_sharing_a_dir(store: &SkillStore, shared: &std::path::Path) {
-        let custom_tools: Vec<CustomToolDef> = ["agent_a", "agent_b"]
-            .into_iter()
-            .map(|key| CustomToolDef {
+        configure_custom_tools(store, &[("agent_a", shared), ("agent_b", shared)]);
+    }
+
+    /// Custom agents `(key, skills dir)`, every built-in disabled, copy mode.
+    fn configure_custom_tools(store: &SkillStore, tools: &[(&str, &std::path::Path)]) {
+        let custom_tools: Vec<CustomToolDef> = tools
+            .iter()
+            .map(|(key, dir)| CustomToolDef {
                 key: key.to_string(),
                 display_name: key.to_string(),
-                skills_dir: shared.to_string_lossy().to_string(),
+                skills_dir: dir.to_string_lossy().to_string(),
                 project_relative_skills_dir: None,
                 category: Default::default(),
+                icon: None,
             })
             .collect();
         store
@@ -465,6 +494,69 @@ mod tests {
             )
             .unwrap();
         store.set_setting("sync_mode", "copy").unwrap();
+    }
+
+    /// The toggle DTO must separate intent (`enabled`, on by default)
+    /// from fact (`deployed`, a `skill_targets` row). Adding a skill to a
+    /// preset is a membership edit only, so the detail sheet used to report
+    /// green checks and "synced 6/6" for agents that never received
+    /// files (#384).
+    #[test]
+    fn toggle_dtos_report_deployed_only_with_skill_target_rows() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let agent_dir = tmp.path().join("test-agent-skills");
+        fs::create_dir_all(&agent_dir).unwrap();
+        configure_single_custom_tool(&store, &agent_dir);
+
+        store
+            .insert_skill(&sample_skill(
+                "s1",
+                "demo-skill",
+                &tmp.path().join("central"),
+            ))
+            .unwrap();
+        store
+            .insert_scenario(&ScenarioRecord {
+                id: "sc1".to_string(),
+                name: "Preset".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        store.add_skill_to_scenario("sc1", "s1").unwrap();
+
+        // The default is on for the one available agent, but nothing
+        // has been synced to disk yet.
+        let toggles = build_skill_tool_toggles(&store, "sc1", "s1").unwrap();
+        let toggle = toggles.iter().find(|t| t.tool == "test_agent").unwrap();
+        assert!(toggle.enabled);
+        assert!(
+            !toggle.deployed,
+            "preset membership alone must not read as deployed (#384)"
+        );
+
+        // After a real sync writes the `skill_targets` row, it reads deployed.
+        store
+            .insert_target(&SkillTargetRecord {
+                id: "t1".to_string(),
+                skill_id: "s1".to_string(),
+                tool: "test_agent".to_string(),
+                target_path: agent_dir.join("demo-skill").to_string_lossy().to_string(),
+                mode: "copy".to_string(),
+                status: "ok".to_string(),
+                synced_at: Some(1),
+                last_error: None,
+                source_hash: None,
+            })
+            .unwrap();
+        let toggles = build_skill_tool_toggles(&store, "sc1", "s1").unwrap();
+        let toggle = toggles.iter().find(|t| t.tool == "test_agent").unwrap();
+        assert!(toggle.enabled);
+        assert!(toggle.deployed);
     }
 
     /// Deploying to two agents that share a skills directory must succeed. The
@@ -562,6 +654,209 @@ mod tests {
         );
     }
 
+    /// #435: unchecking a skill for one tool in the active preset used to
+    /// delete whatever sat at the recorded path. A real directory that
+    /// replaced our symlink is the user's — preserve it and drop only the
+    /// record.
+    #[test]
+    fn preset_unsync_preserves_user_content_that_replaced_a_recorded_link() {
+        let fixture = preset_toggle_fixture();
+        let store = &fixture.ctx.store;
+        let tmp = &fixture._tmp;
+        let target = tmp.path().join("agent-skills").join("my-skill");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("mine.txt"), "DO_NOT_OVERWRITE").unwrap();
+        store
+            .insert_target(&crate::core::skill_store::SkillTargetRecord {
+                id: "t1".to_string(),
+                skill_id: "s1".to_string(),
+                tool: "agent_a".to_string(),
+                target_path: target.to_string_lossy().to_string(),
+                mode: "symlink".to_string(),
+                status: "ok".to_string(),
+                synced_at: Some(1),
+                last_error: None,
+                source_hash: None,
+            })
+            .unwrap();
+
+        set_skill_tool_toggle_core(
+            &fixture.ctx,
+            "s1".into(),
+            "preset".into(),
+            "agent_a".into(),
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(target.join("mine.txt")).unwrap(),
+            "DO_NOT_OVERWRITE",
+            "the user's directory must survive the uncheck"
+        );
+        assert!(store.get_targets_for_skill("s1").unwrap().is_empty());
+    }
+
+    /// Unchecking one tool must not delete a deployment another tool shares.
+    #[test]
+    fn preset_unsync_keeps_a_deployment_another_tool_shares() {
+        let fixture = preset_toggle_fixture();
+        let store = &fixture.ctx.store;
+        let tmp = &fixture._tmp;
+        let target = tmp.path().join("agent-skills").join("my-skill");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("SKILL.md"), "---\nname: my-skill\n---\n").unwrap();
+        for (id, tool) in [("t1", "agent_a"), ("t2", "agent_b")] {
+            store
+                .insert_target(&crate::core::skill_store::SkillTargetRecord {
+                    id: id.to_string(),
+                    skill_id: "s1".to_string(),
+                    tool: tool.to_string(),
+                    target_path: target.to_string_lossy().to_string(),
+                    mode: "copy".to_string(),
+                    status: "ok".to_string(),
+                    synced_at: Some(1),
+                    last_error: None,
+                    source_hash: None,
+                })
+                .unwrap();
+        }
+
+        set_skill_tool_toggle_core(
+            &fixture.ctx,
+            "s1".into(),
+            "preset".into(),
+            "agent_a".into(),
+            false,
+        )
+        .unwrap();
+
+        assert!(target.exists(), "agent_b still deploys this path");
+        let remaining = store.get_targets_for_skill("s1").unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].tool, "agent_b");
+    }
+
+    #[test]
+    fn adding_or_removing_directly_changes_no_toggle_and_only_offs_sync() {
+        // SID-98: a direct deploy stays on this host until the next switch;
+        // the toggle panel is where per-agent choices live, and only an
+        // explicit "off" goes to Sync.
+        let fixture = preset_toggle_fixture();
+        let store = &fixture.ctx.store;
+        sync_skill_to_tool_core(&fixture.ctx, "s1".into(), "agent_a".into()).unwrap();
+        unsync_skill_from_tool_core(&fixture.ctx, "s1".into(), "agent_a".into()).unwrap();
+        assert!(store
+            .get_scenario_skill_tool_toggles("preset", "s1")
+            .unwrap()
+            .is_empty());
+
+        set_skill_tool_toggle_core(
+            &fixture.ctx,
+            "s1".into(),
+            "preset".into(),
+            "agent_b".into(),
+            false,
+        )
+        .unwrap();
+        let reloaded = SkillStore::new(&fixture._tmp.path().join("manager/test.db")).unwrap();
+        sync_metadata::reindex_from_metadata(&reloaded).unwrap();
+        let toggles = reloaded
+            .get_scenario_skill_tool_toggles("preset", "s1")
+            .unwrap();
+        assert_eq!(toggles.len(), 1);
+        assert_eq!(
+            (toggles[0].tool.as_str(), toggles[0].enabled),
+            ("agent_b", false)
+        );
+
+        // Turning it back on stores nothing: a missing toggle means on.
+        let reloaded_ctx = HostCtx::for_tests(reloaded, std::sync::Arc::new(NoopEvents));
+        set_skill_tool_toggle_core(
+            &reloaded_ctx,
+            "s1".into(),
+            "preset".into(),
+            "agent_b".into(),
+            true,
+        )
+        .unwrap();
+        let again = SkillStore::new(&fixture._tmp.path().join("manager/test.db")).unwrap();
+        sync_metadata::reindex_from_metadata(&again).unwrap();
+        assert!(again
+            .get_scenario_skill_tool_toggles("preset", "s1")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn unsync_removes_the_target_record_when_preserving_replaced_content() {
+        let fixture = preset_toggle_fixture();
+        let target = fixture._tmp.path().join("agent-skills/my-skill");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("mine.txt"), "keep me").unwrap();
+        fixture
+            .ctx
+            .store
+            .insert_target(&crate::core::skill_store::SkillTargetRecord {
+                id: "t1".into(),
+                skill_id: "s1".into(),
+                tool: "agent_a".into(),
+                target_path: target.to_string_lossy().to_string(),
+                mode: "symlink".into(),
+                status: "ok".into(),
+                synced_at: Some(1),
+                last_error: None,
+                source_hash: None,
+            })
+            .unwrap();
+
+        unsync_skill_from_tool_core(&fixture.ctx, "s1".into(), "agent_a".into()).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(target.join("mine.txt")).unwrap(),
+            "keep me"
+        );
+        assert!(fixture
+            .ctx
+            .store
+            .get_targets_for_skill("s1")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unsync_reports_filesystem_removal_errors_and_keeps_the_target_record() {
+        let fixture = preset_toggle_fixture();
+        let blocker = fixture._tmp.path().join("not-a-directory");
+        fs::write(&blocker, "file").unwrap();
+        let target = blocker.join("my-skill");
+        fixture
+            .ctx
+            .store
+            .insert_target(&crate::core::skill_store::SkillTargetRecord {
+                id: "t1".into(),
+                skill_id: "s1".into(),
+                tool: "agent_a".into(),
+                target_path: target.to_string_lossy().to_string(),
+                mode: "copy".into(),
+                status: "ok".into(),
+                synced_at: Some(1),
+                last_error: None,
+                source_hash: None,
+            })
+            .unwrap();
+
+        let err =
+            unsync_skill_from_tool_core(&fixture.ctx, "s1".into(), "agent_a".into()).unwrap_err();
+
+        assert_eq!(err.kind, crate::core::error::ErrorKind::Io);
+        assert_eq!(
+            fixture.ctx.store.get_targets_for_skill("s1").unwrap().len(),
+            1
+        );
+    }
+
     #[test]
     fn sync_skill_to_tool_keeps_duplicate_skill_names_separate() {
         let tmp = tempdir().unwrap();
@@ -592,5 +887,508 @@ mod tests {
             fs::read_to_string(target_base.join("skill123-2/unique.txt")).unwrap(),
             "second"
         );
+    }
+
+    /// Two agents on one skills directory, copy mode, and skill `s1` whose
+    /// deployment directory is `shared/demo`.
+    fn shared_dir_with_one_skill() -> (tempfile::TempDir, SkillStore, PathBuf) {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let shared = tmp.path().join("shared");
+        fs::create_dir_all(&shared).unwrap();
+        configure_two_custom_tools_sharing_a_dir(&store, &shared);
+        let dir = write_skill_dir(&tmp.path().join("central"), "demo", "library");
+        store
+            .insert_skill(&sample_skill("s1", "demo", &dir))
+            .unwrap();
+        (tmp, store, shared.join("demo"))
+    }
+
+    fn recorded_tools(store: &SkillStore, skill_id: &str) -> Vec<String> {
+        let mut tools: Vec<String> = store
+            .get_targets_for_skill(skill_id)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.tool)
+            .collect();
+        tools.sort();
+        tools
+    }
+
+    /// Cluster 37 A5: deploying one agent at a time to two agents that share
+    /// a skills directory refused the second one in copy mode — the
+    /// directory the first one wrote has no row of the second agent's. The
+    /// skill detail sheet then showed "pending sync" for it forever.
+    #[test]
+    fn shared_skills_dir_deploys_to_both_agents_one_at_a_time() {
+        let (_tmp, store, target) = shared_dir_with_one_skill();
+
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        sync_skill_to_tool_internal(&store, "s1", "agent_b")
+            .expect("the directory agent_a's deployment wrote must not be refused");
+
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_a", "agent_b"]);
+        for row in store.get_targets_for_skill("s1").unwrap() {
+            assert_eq!(PathBuf::from(&row.target_path), target);
+            assert_eq!(row.mode, "copy");
+        }
+        assert_eq!(
+            fs::read_to_string(target.join("unique.txt")).unwrap(),
+            "library"
+        );
+    }
+
+    fn add_active_preset(store: &SkillStore, skill_ids: &[&str]) {
+        store
+            .insert_scenario(&ScenarioRecord {
+                id: "p".to_string(),
+                name: "P".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        for skill_id in skill_ids {
+            store.add_skill_to_scenario("p", skill_id).unwrap();
+        }
+        store.set_active_scenario("p").unwrap();
+    }
+
+    /// The preset paths deploy pair by pair too: switching to a preset, the
+    /// startup sync, and adding a skill to the active preset.
+    #[test]
+    fn shared_skills_dir_preset_sync_deploys_to_both_agents() {
+        for active_only in [false, true] {
+            let (_tmp, store, target) = shared_dir_with_one_skill();
+            add_active_preset(&store, &["s1"]);
+
+            if active_only {
+                scenario_service::sync_skill_to_active_scenario(&store, "p", "s1").unwrap();
+            } else {
+                let refusals = scenario_service::sync_scenario_skills(&store, "p").unwrap();
+                assert!(refusals.is_empty(), "{refusals:?}");
+            }
+
+            assert_eq!(
+                recorded_tools(&store, "s1"),
+                ["agent_a", "agent_b"],
+                "active_only={active_only}"
+            );
+            assert!(target.join("unique.txt").exists());
+        }
+
+        // `presets sync --tool agent_b` (and its `--dry-run` preflight) after
+        // agent_a alone was deployed.
+        let (_tmp, store, _target) = shared_dir_with_one_skill();
+        add_active_preset(&store, &["s1"]);
+        sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+        let only_b: Vec<_> = scenario_service::collect_scenario_sync_targets(&store, "p")
+            .unwrap()
+            .into_iter()
+            .filter(|target| target.tool == "agent_b")
+            .collect();
+        scenario_service::preflight_scenario_sync_targets(&store, &only_b)
+            .expect("the dry run must agree with the sync");
+        let refusals = scenario_service::sync_desired_targets(&store, &only_b).unwrap();
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert_eq!(recorded_tools(&store, "s1"), ["agent_a", "agent_b"]);
+    }
+
+    /// Another agent's row vouches for the directory only when it records
+    /// this skill at this path. Content we have no record of, or another
+    /// skill's deployment on the same path, is still refused and left alone.
+    #[test]
+    fn shared_skills_dir_still_refuses_content_that_is_not_this_skills_deployment() {
+        // Nothing recorded there at all: the user's own directory.
+        let (_tmp, store, target) = shared_dir_with_one_skill();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("mine.txt"), "USER").unwrap();
+        assert!(sync_skill_to_tool_internal(&store, "s1", "agent_b").is_err());
+        assert_eq!(fs::read_to_string(target.join("mine.txt")).unwrap(), "USER");
+        assert!(recorded_tools(&store, "s1").is_empty());
+
+        // Another library skill deployed by agent_a to the same path (its
+        // central directory has the same basename).
+        let (tmp, store, target) = shared_dir_with_one_skill();
+        let other = write_skill_dir(&tmp.path().join("central-2"), "demo", "other skill");
+        store
+            .insert_skill(&sample_skill("s2", "demo", &other))
+            .unwrap();
+        sync_skill_to_tool_internal(&store, "s2", "agent_a").unwrap();
+        assert!(
+            sync_skill_to_tool_internal(&store, "s1", "agent_b").is_err(),
+            "s2's row must not vouch for deploying s1 over it"
+        );
+        // The batch accepts any agreeing row of another agent, so only the
+        // same-skill requirement stands between s2's deployment and s1.
+        assert!(
+            scenario_service::apply_skills_to_tools(
+                &store,
+                &["s1".to_string()],
+                &["agent_b".to_string()],
+                scenario_service::BatchApplyMode::Add,
+            )
+            .is_err(),
+            "s2's row must not vouch for a batch deploy of s1 either"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("unique.txt")).unwrap(),
+            "other skill"
+        );
+        assert!(recorded_tools(&store, "s1").is_empty());
+        assert_eq!(recorded_tools(&store, "s2"), ["agent_a"]);
+
+        // The same two skills in one preset sync: whichever deploys first owns
+        // the path for the rest of the run, the other is refused.
+        let (tmp, store, target) = shared_dir_with_one_skill();
+        let other = write_skill_dir(&tmp.path().join("central-2"), "demo", "other skill");
+        store
+            .insert_skill(&sample_skill("s2", "demo", &other))
+            .unwrap();
+        add_active_preset(&store, &["s1", "s2"]);
+        let refusals = scenario_service::sync_scenario_skills(&store, "p").unwrap();
+        assert!(
+            !refusals.is_empty(),
+            "one of the two skills must be refused"
+        );
+        let s1_tools = recorded_tools(&store, "s1");
+        let s2_tools = recorded_tools(&store, "s2");
+        let (winner, loser) = if s1_tools.is_empty() {
+            (s2_tools, s1_tools)
+        } else {
+            (s1_tools, s2_tools)
+        };
+        assert_eq!(winner, ["agent_a", "agent_b"]);
+        assert!(loser.is_empty(), "the refused skill must have no rows");
+        let on_disk = fs::read_to_string(target.join("unique.txt")).unwrap();
+        let expected = if recorded_tools(&store, "s1").is_empty() {
+            "other skill"
+        } else {
+            "library"
+        };
+        assert_eq!(
+            on_disk, expected,
+            "the directory must hold the recorded skill"
+        );
+    }
+
+    /// Removing one agent of a shared directory keeps the directory and the
+    /// other agent's record; removing the last one deletes the directory.
+    /// Every removal path: the workspace/list toggle, the detail-sheet toggle
+    /// of the active preset, and the batch remove behind the tray and CLI.
+    #[test]
+    fn shared_skills_dir_removal_keeps_the_other_agents_deployment() {
+        type Remove = fn(&SkillStore, &str, &str) -> Result<(), AppError>;
+        let removals: [(&str, Remove); 2] = [
+            ("unsync_skill_from_tool", unsync_skill_from_tool_internal),
+            ("batch remove", |store, skill_id, tool| {
+                scenario_service::apply_skills_to_tools(
+                    store,
+                    &[skill_id.to_string()],
+                    &[tool.to_string()],
+                    scenario_service::BatchApplyMode::Remove,
+                )
+            }),
+        ];
+        for (name, remove) in removals {
+            let (_tmp, store, target) = shared_dir_with_one_skill();
+            sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+            sync_skill_to_tool_internal(&store, "s1", "agent_b").unwrap();
+
+            remove(&store, "s1", "agent_a").unwrap();
+            assert_eq!(recorded_tools(&store, "s1"), ["agent_b"], "{name}");
+            assert_eq!(
+                fs::read_to_string(target.join("unique.txt")).unwrap(),
+                "library",
+                "{name}: agent_b's deployment must survive"
+            );
+
+            remove(&store, "s1", "agent_b").unwrap();
+            assert!(recorded_tools(&store, "s1").is_empty(), "{name}");
+            assert!(
+                fs::symlink_metadata(&target).is_err(),
+                "{name}: the last agent's removal must delete the directory"
+            );
+        }
+    }
+
+    /// `.DS_Store` is left out of the content hash, so it does not stop an
+    /// adoption, and a rewrite of the directory would drop it.
+    fn plant_sentinel(target: &std::path::Path) {
+        fs::write(target.join(".DS_Store"), "sentinel").unwrap();
+    }
+
+    fn sentinel_survived(target: &std::path::Path) -> bool {
+        target.join(".DS_Store").exists()
+    }
+
+    /// H review item 1. Agent A's copy is current, so A's own skip check
+    /// keeps the edits the user made in it. Agent B shares the directory and
+    /// has no row. Borrowing A's row must not let the unattended startup sync
+    /// (or a single-agent deploy) delete those edits; on `main` B refused.
+    #[test]
+    fn borrowed_row_never_overwrites_an_edited_shared_copy() {
+        for per_pair in [false, true] {
+            let (_tmp, store, target) = shared_dir_with_one_skill();
+            let mut skill = store.get_skill_by_id("s1").unwrap().unwrap();
+            skill.content_hash = Some("h1".to_string());
+            store.upsert_skill(&skill).unwrap();
+            add_active_preset(&store, &["s1"]);
+            sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+            fs::write(target.join("unique.txt"), "USER EDIT").unwrap();
+
+            if per_pair {
+                assert!(sync_skill_to_tool_internal(&store, "s1", "agent_b").is_err());
+            } else {
+                let refusals = scenario_service::sync_scenario_skills(&store, "p").unwrap();
+                assert_eq!(refusals.len(), 1, "B must be refused: {refusals:?}");
+            }
+
+            assert_eq!(
+                fs::read_to_string(target.join("unique.txt")).unwrap(),
+                "USER EDIT",
+                "per_pair={per_pair}"
+            );
+            assert_eq!(
+                recorded_tools(&store, "s1"),
+                ["agent_a"],
+                "per_pair={per_pair}"
+            );
+        }
+    }
+
+    /// When the shared copy is exactly the library's content, the agent
+    /// without a row adopts it: a row is added, the directory is not rebuilt.
+    #[test]
+    fn borrowed_row_adopts_an_identical_shared_copy_without_rewriting_it() {
+        type Deploy = fn(&SkillStore) -> Result<(), AppError>;
+        let deploys: [(&str, Deploy); 3] = [
+            ("single agent", |store| {
+                sync_skill_to_tool_internal(store, "s1", "agent_b")
+            }),
+            ("preset sync", |store| {
+                let refusals = scenario_service::sync_scenario_skills(store, "p")?;
+                assert!(refusals.is_empty(), "{refusals:?}");
+                Ok(())
+            }),
+            ("active preset add", |store| {
+                scenario_service::sync_skill_to_active_scenario(store, "p", "s1")
+            }),
+        ];
+        for (name, deploy) in deploys {
+            let (_tmp, store, target) = shared_dir_with_one_skill();
+            // Recorded hash = library hash, so A's own copy is current and the
+            // preset sync skips it: only B's step can touch the directory.
+            let mut skill = store.get_skill_by_id("s1").unwrap().unwrap();
+            skill.content_hash = Some("h1".to_string());
+            store.upsert_skill(&skill).unwrap();
+            add_active_preset(&store, &["s1"]);
+            sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+            plant_sentinel(&target);
+
+            deploy(&store).unwrap();
+
+            assert_eq!(
+                recorded_tools(&store, "s1"),
+                ["agent_a", "agent_b"],
+                "{name}"
+            );
+            let b = store
+                .get_targets_for_skill("s1")
+                .unwrap()
+                .into_iter()
+                .find(|row| row.tool == "agent_b")
+                .unwrap();
+            assert_eq!(b.mode, "copy", "{name}");
+            assert_eq!(PathBuf::from(&b.target_path), target, "{name}");
+            assert!(
+                sentinel_survived(&target),
+                "{name}: the directory was rewritten"
+            );
+        }
+    }
+
+    /// A copy that fell behind the library (not edited by the user) is
+    /// refreshed by its own agent and then adopted by the other, whichever
+    /// comes first in the startup sync. Order A→B settles in one run; B→A
+    /// refuses B once and adopts on the next run.
+    #[test]
+    fn a_stale_shared_copy_converges_in_either_order() {
+        for b_first in [false, true] {
+            let (_tmp, store, target) = shared_dir_with_one_skill();
+            let mut skill = store.get_skill_by_id("s1").unwrap().unwrap();
+            skill.content_hash = Some("h1".to_string());
+            store.upsert_skill(&skill).unwrap();
+            add_active_preset(&store, &["s1"]);
+            sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+            // The library moves on; A's copy is now stale but unedited.
+            fs::write(PathBuf::from(&skill.central_path).join("unique.txt"), "v2").unwrap();
+            skill.content_hash = Some("h2".to_string());
+            store.upsert_skill(&skill).unwrap();
+
+            let run = || {
+                let mut desired =
+                    scenario_service::collect_scenario_sync_targets(&store, "p").unwrap();
+                desired.sort_by(|x, y| x.tool.cmp(&y.tool));
+                if b_first {
+                    desired.reverse();
+                }
+                scenario_service::sync_desired_targets(&store, &desired).unwrap()
+            };
+            let first = run();
+            if b_first {
+                assert_eq!(first.len(), 1, "B refuses the stale copy once");
+                assert_eq!(recorded_tools(&store, "s1"), ["agent_a"]);
+                assert!(run().is_empty(), "the next run adopts");
+            } else {
+                assert!(first.is_empty(), "{first:?}");
+            }
+            assert_eq!(
+                recorded_tools(&store, "s1"),
+                ["agent_a", "agent_b"],
+                "b_first={b_first}"
+            );
+            assert_eq!(fs::read_to_string(target.join("unique.txt")).unwrap(), "v2");
+        }
+    }
+
+    /// Contradictory rows for this skill (one agent recorded copy, another
+    /// symlink) vouch for nothing. A third agent sharing the directory must
+    /// not replace the real directory there — neither in the batch, where
+    /// any agreeing row would authorize it, nor by adopting it.
+    #[test]
+    fn contradictory_rows_refuse_a_third_agent_on_a_shared_dir() {
+        for content in ["library", "USER"] {
+            let tmp = tempdir().unwrap();
+            let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+            let shared = tmp.path().join("shared");
+            fs::create_dir_all(&shared).unwrap();
+            configure_custom_tools(
+                &store,
+                &[
+                    ("agent_a", &shared),
+                    ("agent_b", &shared),
+                    ("agent_c", &shared),
+                ],
+            );
+            let dir = write_skill_dir(&tmp.path().join("central"), "demo", "library");
+            store
+                .insert_skill(&sample_skill("s1", "demo", &dir))
+                .unwrap();
+            let target = write_skill_dir(&shared, "demo", content);
+            plant_sentinel(&target);
+            for (tool, mode) in [("agent_a", "copy"), ("agent_b", "symlink")] {
+                store
+                    .insert_target(&SkillTargetRecord {
+                        id: format!("t-{tool}"),
+                        skill_id: "s1".to_string(),
+                        tool: tool.to_string(),
+                        target_path: target.to_string_lossy().to_string(),
+                        mode: mode.to_string(),
+                        status: "ok".to_string(),
+                        synced_at: Some(1),
+                        last_error: None,
+                        source_hash: None,
+                    })
+                    .unwrap();
+            }
+
+            assert!(
+                sync_skill_to_tool_internal(&store, "s1", "agent_c").is_err(),
+                "content={content}: single agent"
+            );
+            assert!(
+                scenario_service::apply_skills_to_tools(
+                    &store,
+                    &["s1".to_string()],
+                    &["agent_c".to_string()],
+                    scenario_service::BatchApplyMode::Add,
+                )
+                .is_err(),
+                "content={content}: batch"
+            );
+            assert!(sentinel_survived(&target), "content={content}");
+            assert_eq!(
+                fs::read_to_string(target.join("unique.txt")).unwrap(),
+                content
+            );
+            assert_eq!(recorded_tools(&store, "s1"), ["agent_a", "agent_b"]);
+        }
+    }
+
+    /// The dry run must refuse what the real run refuses: two skills whose
+    /// directories share a name, aimed at one path that does not exist yet.
+    /// The disk shows nothing in the way; the real run writes the first one
+    /// and then refuses the second.
+    #[test]
+    fn preset_preflight_refuses_what_the_run_will_refuse() {
+        let (tmp, store, _target) = shared_dir_with_one_skill();
+        let other = write_skill_dir(&tmp.path().join("central-2"), "demo", "other skill");
+        store
+            .insert_skill(&sample_skill("s2", "demo", &other))
+            .unwrap();
+        add_active_preset(&store, &["s1", "s2"]);
+        let desired = scenario_service::collect_scenario_sync_targets(&store, "p").unwrap();
+
+        let preflight = scenario_service::preflight_scenario_sync_targets(&store, &desired);
+        let refusals = scenario_service::sync_desired_targets(&store, &desired).unwrap();
+
+        assert!(!refusals.is_empty());
+        assert!(
+            preflight.is_err(),
+            "the dry run passed a sync that refused {refusals:?}"
+        );
+    }
+
+    /// H review item 2. Deployment treats `/alias/skills/demo` and
+    /// `/real/skills/demo` as one directory when `/alias` links to `/real`, so
+    /// removal must too: removing A must not delete what B still uses.
+    #[cfg(unix)]
+    #[test]
+    fn removal_through_a_symlinked_parent_keeps_the_other_agents_directory() {
+        type Remove = fn(&SkillStore, &str, &str) -> Result<(), AppError>;
+        let removals: [(&str, Remove); 2] = [
+            ("unsync_skill_from_tool", unsync_skill_from_tool_internal),
+            ("batch remove", |store, skill_id, tool| {
+                scenario_service::apply_skills_to_tools(
+                    store,
+                    &[skill_id.to_string()],
+                    &[tool.to_string()],
+                    scenario_service::BatchApplyMode::Remove,
+                )
+            }),
+        ];
+        for (name, remove) in removals {
+            let tmp = tempdir().unwrap();
+            let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+            let real = tmp.path().join("real").join("skills");
+            fs::create_dir_all(&real).unwrap();
+            std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("alias")).unwrap();
+            let alias = tmp.path().join("alias").join("skills");
+            configure_custom_tools(&store, &[("agent_a", &real), ("agent_b", &alias)]);
+            let dir = write_skill_dir(&tmp.path().join("central"), "demo", "library");
+            store
+                .insert_skill(&sample_skill("s1", "demo", &dir))
+                .unwrap();
+            sync_skill_to_tool_internal(&store, "s1", "agent_a").unwrap();
+            sync_skill_to_tool_internal(&store, "s1", "agent_b").unwrap();
+            assert_eq!(
+                recorded_tools(&store, "s1"),
+                ["agent_a", "agent_b"],
+                "{name}"
+            );
+
+            remove(&store, "s1", "agent_a").unwrap();
+            assert!(
+                real.join("demo/unique.txt").exists(),
+                "{name}: agent_b's directory was deleted"
+            );
+            assert_eq!(recorded_tools(&store, "s1"), ["agent_b"], "{name}");
+
+            remove(&store, "s1", "agent_b").unwrap();
+            assert!(fs::symlink_metadata(real.join("demo")).is_err(), "{name}");
+        }
     }
 }

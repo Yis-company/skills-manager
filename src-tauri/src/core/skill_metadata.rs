@@ -52,7 +52,9 @@ fn parse_frontmatter(content: &str) -> SkillMeta {
     }
 
     let rest = &trimmed[3..];
-    if let Some(end) = rest.find("---") {
+    // The closing fence starts a line. A bare `---` also matches inside a value,
+    // such as a description containing "before --- after".
+    if let Some(end) = rest.find("\n---") {
         let yaml_str = &rest[..end];
         if let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Value>(yaml_str) {
             let name = yaml
@@ -105,8 +107,34 @@ const WINDOWS_RESERVED: &[char] = &['<', '>', ':', '"', '/', '\\', '|', '?', '*'
 /// Reserved Windows device names that cannot be used as file/directory names.
 const WINDOWS_RESERVED_BASENAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "COM¹", "COM²",
+    "COM³", "LPT¹", "LPT²", "LPT³",
 ];
+
+/// Whether `name` can be used as is for a directory in the library on every
+/// platform: one path segment, no control or Windows-reserved character
+/// (which covers both separators and `:`), no device name, no `.`/`..`, no
+/// leading or trailing space and no trailing dot. Unlike
+/// [`sanitize_skill_name`] this only judges; a name from outside that fails is
+/// rejected rather than rewritten into some other name (#422).
+pub fn is_portable_dir_name(name: &str) -> bool {
+    if name.is_empty() || name == "." || name == ".." || name.trim() != name || name.ends_with('.')
+    {
+        return false;
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || WINDOWS_RESERVED.contains(&c))
+    {
+        return false;
+    }
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    !WINDOWS_RESERVED_BASENAMES.contains(&base.as_str())
+}
 
 /// Sanitize a skill name so it is safe to use as a single directory component
 /// on all major platforms (macOS, Linux, Windows).
@@ -192,6 +220,12 @@ mod tests {
         let meta = parse_frontmatter(content);
         assert_eq!(meta.name.as_deref(), Some("my-skill"));
         assert_eq!(meta.description.as_deref(), Some("A great skill"));
+    }
+
+    #[test]
+    fn parse_frontmatter_keeps_dashes_inside_a_value() {
+        let meta = parse_frontmatter("---\nname: demo\ndescription: before --- after\n---\nbody");
+        assert_eq!(meta.description.as_deref(), Some("before --- after"));
     }
 
     #[test]

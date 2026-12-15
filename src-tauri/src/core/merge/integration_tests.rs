@@ -10,11 +10,13 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::core::merge::apply::{self, object_merge_pull_unlocked, recover_on_startup};
+use crate::core::merge::apply::{
+    self, object_merge_pull_unlocked, recover_on_startup, ChangeKind, UpdatedPreset,
+};
 use crate::core::merge::pending::{self, conflict_ref, REF_APPLYING, REF_PRE_MERGE};
 use crate::core::merge::protocol;
 use crate::core::merge::resolve::{resolve_conflict_unlocked, ResolveAction};
-use crate::core::skill_store::SkillStore;
+use crate::core::skill_store::{ScenarioRecord, SkillStore};
 use crate::core::sync_metadata::{self, SkillMetaFile, SourceMeta};
 use crate::core::{central_repo, git_backup};
 
@@ -101,11 +103,22 @@ impl Env {
 
     /// Second device: clones the remote after `device_a` pushed.
     fn device_b(&self) -> Device {
-        let base = self._tmp.path().join("b");
+        self.clone_device("b", "Device B")
+    }
+
+    /// Another device cloned from the remote.
+    fn clone_device(&self, dir: &str, name: &'static str) -> Device {
+        self.clone_device_with(dir, name, &[])
+    }
+
+    /// Another device cloned with extra `git clone` options.
+    fn clone_device_with(&self, dir: &str, name: &'static str, options: &[&str]) -> Device {
+        let base = self._tmp.path().join(dir);
         std::fs::create_dir_all(&base).unwrap();
         let skills = base.join("skills");
         assert!(Command::new("git")
             .arg("clone")
+            .args(options)
             .arg(&self.remote)
             .arg(&skills)
             .output()
@@ -117,7 +130,7 @@ impl Env {
             base,
             skills,
             store,
-            name: "Device B",
+            name,
         };
         dev.activate();
         git_backup::configure_device_identity(&dev.skills, dev.name).unwrap();
@@ -127,6 +140,17 @@ impl Env {
 }
 
 impl Device {
+    fn set_installed_name(&self, id: &str, name: &str) {
+        let mut meta = self.meta_of(id).unwrap();
+        meta.name = Some(name.to_string());
+        std::fs::write(
+            self.skills
+                .join(format!(".skills-manager/skills/{id}.json")),
+            sync_metadata::canonical_json_bytes(&meta).unwrap(),
+        )
+        .unwrap();
+    }
+
     fn activate(&self) {
         central_repo::set_test_base_dir_override(Some(self.base.clone()));
     }
@@ -142,6 +166,7 @@ impl Device {
         let meta = SkillMetaFile {
             schema_version: 1,
             skill_id: id.to_string(),
+            name: None,
             path: path.to_string(),
             path_key: sync_metadata::path_key(path),
             enabled,
@@ -180,6 +205,27 @@ impl Device {
         }
     }
 
+    /// A preset holding `skills`, created in the database and projected to
+    /// its metadata files the way the app does.
+    fn add_preset(&self, id: &str, name: &str, skills: &[&str]) {
+        self.reindex();
+        self.store
+            .insert_scenario(&ScenarioRecord {
+                id: id.to_string(),
+                name: name.to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 0,
+                updated_at: 0,
+            })
+            .unwrap();
+        for skill in skills {
+            self.store.add_skill_to_scenario(id, skill).unwrap();
+        }
+        sync_metadata::write_all_from_db_unlocked(&self.store).unwrap();
+    }
+
     fn reindex(&self) {
         self.activate();
         sync_metadata::reindex_from_metadata_unlocked(&self.store).unwrap();
@@ -188,9 +234,7 @@ impl Device {
     fn commit(&self, message: &str) {
         self.activate();
         self.reindex();
-        if git_backup::has_uncommitted_changes(&self.skills).unwrap() {
-            git_backup::commit_all_unlocked(&self.skills, message).unwrap();
-        }
+        git_backup::commit_changes_unlocked(&self.skills, message).unwrap();
     }
 
     fn push(&self) {
@@ -222,6 +266,16 @@ impl Device {
         git(&self.skills, &["log", "-1", "--format=%B"])
     }
 
+    /// SKILL.md of the version a pending conflict offers as the alternative.
+    fn conflict_skill_md(&self, id: &str, path: &str) -> String {
+        let repo = git2::Repository::open(&self.skills).unwrap();
+        let commit = pending::ref_target(&repo, &conflict_ref(id)).unwrap();
+        let tree = repo.find_commit(commit).unwrap().tree().unwrap();
+        let entry = tree.get_path(&Path::new(path).join("SKILL.md")).unwrap();
+        let blob = repo.find_blob(entry.id()).unwrap();
+        String::from_utf8_lossy(blob.content()).into_owned()
+    }
+
     fn meta_of(&self, id: &str) -> Option<SkillMetaFile> {
         let raw = std::fs::read_to_string(
             self.skills
@@ -240,6 +294,96 @@ fn seeded_pair(env: &Env) -> (Device, Device) {
     a.push();
     let b = env.device_b();
     (a, b)
+}
+
+#[test]
+fn an_instruction_conflict_is_recorded_in_sync_and_resolved_from_another_host() {
+    // SID-108: the conflict doesn't stop either host. It is recorded in Sync,
+    // so the other host sees it and resolves it there, and the first host
+    // applies that choice on its next pull.
+    let env = setup();
+    let a = env.device_a();
+    let id = "00000000-0000-0000-0000-000000000001";
+    let key = format!("instructions/{id}");
+    let relative = format!(".agents-manager/instructions/{id}");
+    let write_bundle = |device: &Device, content: &str| {
+        let root = device.skills.join(&relative);
+        std::fs::create_dir_all(root.join("files/docs")).unwrap();
+        std::fs::write(
+            device.skills.join(".agents-manager/schema.json"),
+            r#"{"version":1}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("definition.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "id":id,"name":"Team","revision":uuid::Uuid::new_v4().to_string(),"updated_at":1
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(root.join("files/AGENTS.md"), content).unwrap();
+        // A bundled SKILL.md is a document, not a library skill.
+        std::fs::write(root.join("files/docs/SKILL.md"), "Supporting document").unwrap();
+    };
+    let agents_md = |device: &Device| {
+        std::fs::read_to_string(device.skills.join(&relative).join("files/AGENTS.md")).unwrap()
+    };
+    let open = |device: &Device| {
+        device.activate();
+        let repo = git2::Repository::open(&device.skills).unwrap();
+        crate::core::resource_sync::conflicts(&repo).unwrap()
+    };
+    write_bundle(&a, "Base");
+    a.commit("seed resources");
+    a.push();
+    let b = env.device_b();
+    write_bundle(&a, "Device A edit");
+    a.commit("edit resource A");
+    write_bundle(&b, "Device B edit");
+    b.commit("edit resource B");
+    b.push();
+
+    a.pull();
+    assert_eq!(agents_md(&a), "Device A edit");
+    let conflicts = open(&a);
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(
+        (conflicts[0].key.as_str(), conflicts[0].name.as_str()),
+        (key.as_str(), "Team")
+    );
+    assert_eq!(
+        (
+            conflicts[0].this_host.as_str(),
+            conflicts[0].other_host.as_str()
+        ),
+        ("Device A", "Device B")
+    );
+    a.push();
+
+    // B sees the conflict and puts its own version back.
+    b.pull();
+    assert_eq!(agents_md(&b), "Device A edit");
+    assert_eq!(open(&b).len(), 1);
+    crate::core::resource_sync::resolve_unlocked(&b.store, &key, true).unwrap();
+    assert_eq!(agents_md(&b), "Device B edit");
+    assert!(open(&b).is_empty());
+    b.push();
+
+    a.pull();
+    assert_eq!(agents_md(&a), "Device B edit");
+    assert!(open(&a).is_empty());
+    assert_eq!(a.tree_oid(), b.tree_oid());
+    let repo = git2::Repository::open(&a.skills).unwrap();
+    let snapshot = crate::core::merge::snapshot::read_snapshot(
+        &repo,
+        &repo.head().unwrap().peel_to_tree().unwrap(),
+    )
+    .unwrap();
+    assert!(
+        snapshot.skills.is_empty(),
+        "bundled documents became skills"
+    );
 }
 
 // ── compose + convergence (§2.1 / §10 收敛性) ──
@@ -286,6 +430,40 @@ fn content_edit_plus_rename_compose_and_both_directions_converge() {
     // Tree-OID convergence (§10): both devices merged the same pair of
     // commits from opposite viewpoints and must land on the same tree.
     assert_eq!(a.tree_oid(), b.tree_oid());
+}
+
+// ── line endings (core.autocrlf) ──
+
+/// Git for Windows defaults to `core.autocrlf=true`, so a checkout writes the
+/// metadata files in CRLF. The next sync's pre-merge projection rewrites them
+/// in LF; `git status` reports them modified, `git add` normalizes them back,
+/// and the pre-merge commit then finds nothing to commit. That must not abort
+/// the sync.
+#[test]
+fn line_ending_only_changes_before_a_merge_do_not_abort_the_sync() {
+    let env = setup();
+    let (a, b) = seeded_pair(&env);
+
+    // Check B's tree out again the way Git for Windows would.
+    b.activate();
+    git(&b.skills, &["config", "core.autocrlf", "true"]);
+    git(&b.skills, &["rm", "-r", "-q", "--cached", "."]);
+    git(&b.skills, &["reset", "-q", "--hard"]);
+    let schema = std::fs::read(b.skills.join(".skills-manager/schema.json")).unwrap();
+    assert!(
+        schema.windows(2).any(|w| w == b"\r\n"),
+        "metadata is checked out in CRLF"
+    );
+
+    // A pushes a change, so B has something to merge.
+    a.activate();
+    a.write_skill("skill-1", "alpha", "edited on A");
+    a.commit("edit on A");
+    a.push();
+
+    let summary = b.pull();
+    assert!(summary.new_conflicts.is_empty(), "{summary:?}");
+    assert_eq!(b.skill_md("alpha"), "edited on A");
 }
 
 // ── true conflict → pending → cross-device visibility → resolutions ──
@@ -344,6 +522,11 @@ fn true_conflict_keeps_ours_declares_trailer_and_pins_theirs() {
     let entry = theirs_tree.get_path(Path::new("alpha/SKILL.md")).unwrap();
     let blob = repo_b.find_blob(entry.id()).unwrap();
     assert_eq!(blob.content(), b"edited on B");
+    let found = crate::core::sync_service::conflicts(&b.store);
+    assert_eq!(
+        (found[0].this_host.as_str(), found[0].other_host.as_str()),
+        ("Device A", "Device B")
+    );
 }
 
 #[test]
@@ -360,10 +543,8 @@ fn resolve_keep_local_closes_pending_across_devices() {
     a.pull();
 
     a.activate();
-    let safety =
-        resolve_conflict_unlocked(&a.store, &a.skills, "skill-1", ResolveAction::KeepLocal)
-            .unwrap();
-    assert!(safety.starts_with("sm-v-"));
+    resolve_conflict_unlocked(&a.store, &a.skills, "skill-1", ResolveAction::KeepLocal).unwrap();
+    assert_eq!(git(&a.skills, &["tag", "--list", "sm-v-*"]), "");
     assert_eq!(a.skill_md("alpha"), "edited on A");
     assert!(a
         .head_message()
@@ -386,6 +567,7 @@ fn resolve_use_remote_adopts_pinned_version() {
     let (a, b) = seeded_pair(&env);
     b.activate();
     b.write_skill("skill-1", "alpha", "edited on B");
+    b.set_installed_name("skill-1", "custom-installed-name");
     b.commit("edit on B");
     b.push();
     a.activate();
@@ -395,9 +577,15 @@ fn resolve_use_remote_adopts_pinned_version() {
 
     a.activate();
     resolve_conflict_unlocked(&a.store, &a.skills, "skill-1", ResolveAction::UseRemote).unwrap();
+    a.reindex();
     assert_eq!(a.skill_md("alpha"), "edited on B");
     let meta = a.meta_of("skill-1").unwrap();
     assert_eq!(meta.path, "alpha");
+    assert_eq!(meta.name.as_deref(), Some("custom-installed-name"));
+    assert_eq!(
+        a.store.get_skill_by_id("skill-1").unwrap().unwrap().name,
+        "custom-installed-name"
+    );
     assert!(a.store.list_pending_conflicts().unwrap().is_empty());
     // Clean tree: everything was committed by the resolution.
     assert!(!git_backup::has_uncommitted_changes(&a.skills).unwrap());
@@ -451,6 +639,7 @@ fn resolve_keep_both_duplicates_under_device_suffix() {
     let (a, b) = seeded_pair(&env);
     b.activate();
     b.write_skill("skill-1", "alpha", "edited on B");
+    b.set_installed_name("skill-1", "custom-installed-name");
     b.commit("edit on B");
     b.push();
     a.activate();
@@ -460,6 +649,7 @@ fn resolve_keep_both_duplicates_under_device_suffix() {
 
     a.activate();
     resolve_conflict_unlocked(&a.store, &a.skills, "skill-1", ResolveAction::KeepBoth).unwrap();
+    a.reindex();
     // Local version untouched; theirs extracted next to it with a new id.
     assert_eq!(a.skill_md("alpha"), "edited on A");
     let dup = a.skills.join("alpha (Device B)");
@@ -478,6 +668,15 @@ fn resolve_keep_both_duplicates_under_device_suffix() {
     assert_eq!(metas.len(), 2);
     let dup_meta = metas.iter().find(|m| m.skill_id != "skill-1").unwrap();
     assert_eq!(dup_meta.path, "alpha (Device B)");
+    assert_eq!(dup_meta.name.as_deref(), Some("custom-installed-name"));
+    assert_eq!(
+        a.store
+            .get_skill_by_id(&dup_meta.skill_id)
+            .unwrap()
+            .unwrap()
+            .name,
+        "custom-installed-name"
+    );
     assert!(a.store.list_pending_conflicts().unwrap().is_empty());
     assert!(!git_backup::has_uncommitted_changes(&a.skills).unwrap());
 }
@@ -559,6 +758,213 @@ fn ff_guard_blocks_when_remote_touches_pending_skill() {
         repo.find_blob(entry.id()).unwrap().content(),
         b"edited on B again"
     );
+}
+
+#[test]
+fn a_host_that_converts_line_endings_pulls() {
+    // Git for Windows checks files out with CRLF (core.autocrlf). The pull
+    // rewrites metadata with LF, which `git status` reports as changed even
+    // though staging finds nothing new.
+    let env = setup();
+    let a = env.device_a();
+    a.write_skill("skill-1", "alpha", "base content");
+    a.commit("seed");
+    a.push();
+    let b = env.clone_device_with("b", "Device B", &["-c", "core.autocrlf=true"]);
+
+    a.activate();
+    a.write_skill("skill-2", "beta", "new on A");
+    a.commit("add beta");
+    a.push();
+
+    let summary = b.pull();
+    assert!(summary.fast_forward);
+    assert_eq!(b.skill_md("beta"), "new on A");
+}
+
+#[test]
+fn summary_lists_what_the_sync_added_changed_and_removed() {
+    // SID-99: the summary says what a sync changed here, by kind, for skills
+    // and presets, on both the fast-forward and the full-merge path.
+    let env = setup();
+    let (a, b) = seeded_pair(&env);
+    a.activate();
+    a.write_skill("skill-2", "beta", "beta");
+    a.commit("add beta");
+    a.push();
+    b.pull();
+
+    a.activate();
+    a.write_skill("skill-1", "alpha", "changed on A");
+    a.remove_skill("skill-2", "beta");
+    a.write_skill("skill-3", "gamma", "new on A");
+    a.add_preset("preset-1", "Web", &["skill-3"]);
+    a.commit("edits on A");
+    a.push();
+
+    let summary = b.pull();
+    assert!(summary.fast_forward);
+    let skills: Vec<_> = summary
+        .updated
+        .iter()
+        .map(|s| (s.skill_id.as_str(), s.kind, s.from_device.as_str()))
+        .collect();
+    assert_eq!(
+        skills,
+        vec![
+            ("skill-1", ChangeKind::Changed, "Device A"),
+            ("skill-2", ChangeKind::Removed, "Device A"),
+            ("skill-3", ChangeKind::Added, "Device A"),
+        ]
+    );
+    let preset = |kind| UpdatedPreset {
+        preset_id: "preset-1".to_string(),
+        name: "Web".to_string(),
+        from_device: "Device A".to_string(),
+        kind,
+    };
+    assert_eq!(summary.presets, vec![preset(ChangeKind::Added)]);
+
+    // A preset that gains a skill counts as changed. B has its own commit,
+    // so this is a full merge.
+    a.activate();
+    a.store
+        .add_skill_to_scenario("preset-1", "skill-1")
+        .unwrap();
+    sync_metadata::write_all_from_db_unlocked(&a.store).unwrap();
+    a.commit("add alpha to Web");
+    a.push();
+    b.activate();
+    b.write_skill("skill-4", "delta", "new on B");
+    b.commit("add delta on B");
+    let summary = b.pull();
+    assert!(!summary.fast_forward);
+    assert!(summary.updated.is_empty(), "{:?}", summary.updated);
+    assert_eq!(summary.presets, vec![preset(ChangeKind::Changed)]);
+}
+
+#[test]
+fn skill_flagged_on_two_devices_moves_the_conflict_to_the_newest_version() {
+    // SID-108: two devices that each flagged the same skill with their own
+    // version no longer stop the sync. The device that meets the other flag
+    // keeps its version and flags the skill again against the newest remote
+    // version; both devices then converge on that one conflict.
+    let env = setup();
+    let (a, b) = seeded_pair(&env);
+    let c = env.clone_device("c", "Device C");
+    c.write_skill("skill-1", "alpha", "edited on C");
+    c.commit("edit on C");
+    c.push();
+
+    a.activate();
+    a.write_skill("skill-1", "alpha", "edited on A");
+    a.commit("edit on A");
+    assert_eq!(a.pull().new_conflicts, vec!["skill-1"]);
+    b.activate();
+    b.write_skill("skill-1", "alpha", "edited on B");
+    b.commit("edit on B");
+    assert_eq!(b.pull().new_conflicts, vec!["skill-1"]);
+    a.push();
+
+    let summary = b.pull();
+    assert_eq!(b.skill_md("alpha"), "edited on B");
+    assert_eq!(summary.new_conflicts, vec!["skill-1"]);
+    assert_eq!(summary.kept_local, vec!["skill-1"]);
+    assert_eq!(summary.pending_total, 1);
+    assert!(b
+        .head_message()
+        .contains("Skills-Manager-Conflicts: skill-1"));
+    assert_eq!(b.conflict_skill_md("skill-1", "alpha"), "edited on A");
+    b.push();
+
+    let summary_a = a.pull();
+    assert_eq!(summary_a.pending_total, 1);
+    assert_eq!(a.skill_md("alpha"), "edited on B");
+    assert_eq!(a.conflict_skill_md("skill-1", "alpha"), "edited on A");
+    assert_eq!(a.tree_oid(), b.tree_oid());
+}
+
+#[test]
+fn conflict_choices_are_named_by_host() {
+    // SID-108: `sync resolve --keep <host>` picks a side by host name.
+    use crate::core::sync_service::{conflicts, resolve_choice};
+    let env = setup();
+    let (a, b) = seeded_pair(&env);
+    b.activate();
+    b.write_skill("skill-1", "alpha", "edited on B");
+    b.commit("edit on B");
+    b.push();
+    a.activate();
+    a.write_skill("skill-1", "alpha", "edited on A");
+    a.commit("edit on A");
+    a.pull();
+    a.store
+        .set_setting("backup_device_name", "Device A")
+        .unwrap();
+
+    let found = conflicts(&a.store);
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (found[0].this_host.as_str(), found[0].other_host.as_str()),
+        ("Device A", "Device B")
+    );
+    let choose = |keep: Option<&str>, both| resolve_choice(&a.store, "skill-1", keep, both);
+    assert_eq!(
+        choose(Some("device b"), false).unwrap().1,
+        ResolveAction::UseRemote
+    );
+    assert_eq!(
+        choose(Some("Device A"), false).unwrap().1,
+        ResolveAction::KeepLocal
+    );
+    assert_eq!(choose(None, true).unwrap().1, ResolveAction::KeepBoth);
+    let err = choose(Some("Mac"), false).unwrap_err().to_string();
+    assert!(err.contains("--keep Device A or --keep Device B"), "{err}");
+}
+
+#[test]
+fn a_host_that_pulls_a_conflict_still_offers_its_own_version() {
+    // A flags the skill and keeps its version. B pulls that with its own
+    // unpushed work, so the pull is a full merge, not a fast-forward.
+    use crate::core::sync_service::{conflicts, resolve_choice};
+    let env = setup();
+    let (a, b) = seeded_pair(&env);
+    b.activate();
+    b.write_skill("skill-1", "alpha", "edited on B");
+    b.commit("edit on B");
+    b.push();
+    a.activate();
+    a.write_skill("skill-1", "alpha", "edited on A");
+    a.commit("edit on A");
+    a.pull();
+    a.push();
+
+    b.activate();
+    b.write_skill("skill-2", "beta", "unrelated on B");
+    b.commit("unrelated on B");
+    let summary = b.pull();
+    assert!(!summary.fast_forward);
+    assert_eq!(b.skill_md("alpha"), "edited on A");
+    assert_eq!(b.conflict_skill_md("skill-1", "alpha"), "edited on B");
+    let found = conflicts(&b.store);
+    assert_eq!(
+        (found[0].this_host.as_str(), found[0].other_host.as_str()),
+        ("Device A", "Device B")
+    );
+    b.push();
+
+    // A pulls B's merge with its own unpushed work: B's version is still the
+    // one offered.
+    a.activate();
+    a.write_skill("skill-3", "gamma", "unrelated on A");
+    a.commit("unrelated on A");
+    a.pull();
+    assert_eq!(a.conflict_skill_md("skill-1", "alpha"), "edited on B");
+
+    b.activate();
+    let (id, action) = resolve_choice(&b.store, "skill-1", Some("Device B"), false).unwrap();
+    resolve_conflict_unlocked(&b.store, &b.skills, &id, action).unwrap();
+    assert_eq!(b.skill_md("alpha"), "edited on B");
 }
 
 // ── R3 反例: pending placeholder derived from theirs trailers only ──
@@ -972,6 +1378,55 @@ fn recovery_before_ref_move_treats_merge_as_not_happened() {
 
 // ── old-client detection (§6) ──
 
+/// B writes like a newer version: a commit carrying protocol `trailer`,
+/// optionally with `protocol.json` raised to the same generation.
+fn push_newer_format_write(b: &Device, trailer: u32, raise_file: bool) {
+    b.activate();
+    if raise_file {
+        std::fs::write(
+            b.skills.join(protocol::PROTOCOL_FILE_REL),
+            format!(r#"{{"schema_version":1,"merge_protocol":{trailer}}}"#),
+        )
+        .unwrap();
+    }
+    b.write_skill("skill-2", "beta", "written by a newer version");
+    git(&b.skills, &["add", "-A"]);
+    git(
+        &b.skills,
+        &[
+            "commit",
+            "-m",
+            &format!("newer write\n\nSkills-Manager-Protocol: {trailer}"),
+        ],
+    );
+    b.push();
+}
+
+#[test]
+fn newer_remote_format_stops_the_merge_untouched() {
+    let env = setup();
+    let (a, b) = seeded_pair(&env);
+    push_newer_format_write(&b, protocol::MERGE_PROTOCOL_VERSION + 1, true);
+
+    a.activate();
+    let tree_before = a.tree_oid();
+    let msg = format!("{:#}", a.pull_err());
+    assert!(msg.contains(protocol::UPDATE_REQUIRED), "{msg}");
+    assert_eq!(a.tree_oid(), tree_before);
+    assert!(!a.skills.join("beta").exists());
+}
+
+#[test]
+fn newer_protocol_trailer_alone_also_stops_the_merge() {
+    let env = setup();
+    let (a, b) = seeded_pair(&env);
+    push_newer_format_write(&b, protocol::MERGE_PROTOCOL_VERSION + 1, false);
+
+    let msg = format!("{:#}", a.pull_err());
+    assert!(msg.contains(protocol::UPDATE_REQUIRED), "{msg}");
+    assert!(!a.skills.join("beta").exists());
+}
+
 #[test]
 fn old_client_line_merge_blocks_object_merge() {
     let env = setup();
@@ -1134,4 +1589,106 @@ fn ignored_file_in_the_way_blocks_with_guidance() {
         std::fs::read_to_string(a.skills.join("beta/debug.log")).unwrap(),
         "precious local data"
     );
+}
+
+#[test]
+fn presets_merge_per_field_and_same_names_wait_for_review() {
+    // SID-104: a rename on one host and an icon change on another both
+    // survive; two hosts adding a preset with the same name keep both, one
+    // renamed and marked for review. The merged files need no rewrite.
+    let env = setup();
+    let (a, b) = seeded_pair(&env);
+    a.activate();
+    a.add_preset("web", "Web", &["skill-1"]);
+    a.commit("add Web");
+    a.push();
+    b.pull();
+
+    a.activate();
+    a.store
+        .update_scenario("web", "Frontend", None, None)
+        .unwrap();
+    sync_metadata::write_all_from_db_unlocked(&a.store).unwrap();
+    a.add_preset("docs-a", "Docs", &[]);
+    a.commit("rename Web, add Docs");
+    a.push();
+    b.activate();
+    b.reindex();
+    b.store
+        .update_scenario("web", "Web", None, Some("globe"))
+        .unwrap();
+    sync_metadata::write_all_from_db_unlocked(&b.store).unwrap();
+    b.add_preset("docs-b", "Docs", &[]);
+    b.commit("icon for Web, add Docs");
+    let summary = b.pull();
+    assert!(!summary.fast_forward);
+
+    let presets: Vec<_> = b
+        .store
+        .get_all_scenarios()
+        .unwrap()
+        .into_iter()
+        .map(|s| (s.id, s.name, s.icon))
+        .collect();
+    assert!(presets.contains(&("web".into(), "Frontend".into(), Some("globe".into()))));
+    assert!(presets.contains(&("docs-a".into(), "Docs".into(), None)));
+    assert!(presets.contains(&("docs-b".into(), "Docs (2)".into(), None)));
+    assert_eq!(
+        sync_metadata::preset_reviews(&b.store).unwrap(),
+        [("docs-b".to_string(), "docs-a".to_string())].into()
+    );
+    sync_metadata::write_all_from_db_unlocked(&b.store).unwrap();
+    // Staging decides: `git status` can flag a CRLF checkout rewritten as LF.
+    assert!(!git_backup::commit_changes_unlocked(&b.skills, "rewrite").unwrap());
+}
+
+#[test]
+fn custom_agents_are_shared_and_a_hosts_own_agents_join_them() {
+    // SID-105: an agent defined on one host appears on the others. A host's
+    // agents from before Sync shared them join on its first pull, and agents
+    // added on two hosts at once both survive the merge.
+    use crate::core::tool_adapters::{custom_tools, CustomToolDef};
+    let env = setup();
+    let (a, b) = seeded_pair(&env);
+    let add_agent = |dev: &Device, key: &str| {
+        dev.activate();
+        let mut agents = custom_tools(&dev.store);
+        agents.push(CustomToolDef {
+            key: key.to_string(),
+            display_name: key.to_string(),
+            skills_dir: format!(".{key}/skills"),
+            project_relative_skills_dir: None,
+            category: Default::default(),
+            icon: None,
+        });
+        let json = serde_json::to_string(&agents).unwrap();
+        dev.store.set_setting("custom_tools", &json).unwrap();
+    };
+    let keys = |dev: &Device| {
+        let mut keys: Vec<_> = custom_tools(&dev.store)
+            .into_iter()
+            .map(|a| a.key)
+            .collect();
+        keys.sort();
+        keys
+    };
+
+    add_agent(&b, "b_agent");
+    add_agent(&a, "a_agent");
+    sync_metadata::write_all_from_db_unlocked(&a.store).unwrap();
+    a.commit("add an agent");
+    a.push();
+    b.pull();
+    assert_eq!(keys(&b), ["a_agent", "b_agent"]);
+
+    sync_metadata::write_all_from_db_unlocked(&b.store).unwrap();
+    add_agent(&b, "b_two");
+    sync_metadata::write_all_from_db_unlocked(&b.store).unwrap();
+    b.commit("agents on B");
+    add_agent(&a, "a_two");
+    sync_metadata::write_all_from_db_unlocked(&a.store).unwrap();
+    a.commit("another agent on A");
+    a.push();
+    assert!(!b.pull().fast_forward);
+    assert_eq!(keys(&b), ["a_agent", "a_two", "b_agent", "b_two"]);
 }

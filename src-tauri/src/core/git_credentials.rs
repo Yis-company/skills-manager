@@ -6,6 +6,10 @@
 //! a static askpass script that only echoes environment variables.
 
 use anyhow::{Context, Result};
+// The platform wrapper refuses to create entries when the desktop keychain
+// is unavailable, even after the test harness installs an in-memory store.
+#[cfg(test)]
+use keyring_core as keyring;
 use std::path::PathBuf;
 
 use super::central_repo;
@@ -236,7 +240,8 @@ fn ensure_askpass_script() -> Result<PathBuf> {
 /// stored credential for the host.
 pub fn credential_env_for_url(url: &str) -> Vec<(String, String)> {
     let Some(host) = https_host(url) else {
-        return Vec::new();
+        // An SSH remote authenticates with this host's own deploy key.
+        return super::sync_access::ssh_env_for_url(url);
     };
     if split_credentials_from_url(url).is_some() {
         return Vec::new();
@@ -273,7 +278,9 @@ pub fn credential_env_for_url(url: &str) -> Vec<(String, String)> {
 pub(crate) fn use_mock_keyring() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
-        keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+        keyring_core::set_default_store(
+            keyring_core::mock::Store::new().expect("mock keyring store"),
+        );
     });
 }
 

@@ -1,12 +1,12 @@
-/// <reference types="vitest/config" />
-import { defineConfig } from "vite";
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import { defineConfig } from "vitest/config";
 
 export default defineConfig({
-  plugins: [react()],
-  // The Playwright specs in e2e/ run with `pnpm e2e`, not with vitest.
+  plugins: [react(), tailwindcss()],
+  // The Playwright specs in e2e/ run with `bun run e2e`, not with vitest.
   test: {
-    include: ["src/**/*.test.ts"],
+    include: ["src/**/*.test.{ts,tsx}", "scripts/*.test.ts"],
   },
   server: {
     host: "127.0.0.1",

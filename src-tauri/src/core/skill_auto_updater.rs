@@ -81,9 +81,13 @@ pub fn record_round_completion<R: Runtime>(app: &AppHandle<R>, store: &SkillStor
     }
 }
 
+/// SID-105: this computer's app checks daily until the user picks
+/// otherwise. (An SSH host never runs this updater.)
 fn read_interval(store: &SkillStore) -> Option<Duration> {
-    let raw = store.get_setting(SETTING_INTERVAL).ok().flatten()?;
-    parse_interval(raw.trim())
+    match store.get_setting(SETTING_INTERVAL).ok().flatten() {
+        None => parse_interval("24h"),
+        Some(raw) => parse_interval(raw.trim()),
+    }
 }
 
 fn parse_interval(raw: &str) -> Option<Duration> {
@@ -135,12 +139,12 @@ async fn run_round<R: Runtime>(_app: &AppHandle<R>, store: &Arc<SkillStore>) -> 
     Ok(())
 }
 
-/// Whether the user has opted in to applying updates automatically (vs. only
-/// checking and surfacing the badge).
+/// Whether updates are applied automatically (vs. only checking and
+/// surfacing the badge): on unless the user turned it off (SID-105).
 fn apply_enabled(store: &SkillStore) -> bool {
     matches!(
         store.get_setting(SETTING_APPLY).ok().flatten().as_deref(),
-        Some("on")
+        None | Some("on")
     )
 }
 
@@ -151,6 +155,7 @@ fn run_round_blocking(store: &SkillStore) -> Result<(), String> {
         .get_all_skills()
         .map_err(|err| format!("get_all_skills failed: {err}"))?
         .into_iter()
+        .filter(|s| s.update_status != "source_gone")
         .map(|s| s.id)
         .collect();
 
@@ -228,6 +233,55 @@ fn run_round_blocking(store: &SkillStore) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_apps_update_daily_unless_turned_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        assert_eq!(read_interval(&store), Some(Duration::from_secs(86_400)));
+        assert!(apply_enabled(&store));
+
+        store.set_setting(SETTING_INTERVAL, "off").unwrap();
+        store.set_setting(SETTING_APPLY, "off").unwrap();
+        assert_eq!(read_interval(&store), None);
+        assert!(!apply_enabled(&store));
+    }
+
+    #[test]
+    fn background_round_leaves_terminal_sources_untouched() {
+        use crate::core::skill_store::SkillRecord;
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("skills.db")).unwrap();
+        store
+            .insert_skill(&SkillRecord {
+                id: "gone".into(),
+                name: "gone".into(),
+                description: None,
+                source_type: "git".into(),
+                source_ref: Some("file:///missing".into()),
+                source_ref_resolved: None,
+                source_subpath: Some("skills/gone".into()),
+                source_branch: None,
+                source_revision: None,
+                remote_revision: None,
+                central_path: tmp.path().join("gone").display().to_string(),
+                content_hash: None,
+                enabled: true,
+                created_at: 1,
+                updated_at: 1,
+                status: "ok".into(),
+                update_status: "source_gone".into(),
+                last_checked_at: Some(1),
+                last_check_error: None,
+            })
+            .unwrap();
+        store.set_setting(SETTING_APPLY, "on").unwrap();
+        run_round_blocking(&store).unwrap();
+        run_round_blocking(&store).unwrap();
+        let stored = store.get_skill_by_id("gone").unwrap().unwrap();
+        assert_eq!(stored.update_status, "source_gone");
+        assert_eq!(stored.last_checked_at, Some(1));
+    }
 
     #[test]
     fn parse_interval_known_values() {

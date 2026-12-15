@@ -1,3 +1,7 @@
+import type { InvokeArgs } from "@tauri-apps/api/core";
+
+import { isString } from "../utils";
+
 /**
  * Which commands follow the active host. Everything else always runs on this
  * computer: window, tray, app updates, backup, skills.sh browsing and the
@@ -6,6 +10,12 @@
 
 /** Commands a host runs. Must equal `host_dispatch::COMMANDS` in Rust. */
 export const HOST_SCOPED_COMMANDS: ReadonlySet<string> = new Set([
+  "operation_request",
+  "operation_results_request",
+  "instructions_request",
+  "mcps_request",
+  "project_setup_request",
+  "resource_sync_request",
   // Tools
   "get_tool_status",
   "set_tool_enabled",
@@ -17,15 +27,19 @@ export const HOST_SCOPED_COMMANDS: ReadonlySet<string> = new Set([
   "set_custom_tool_project_path",
   "reset_custom_tool_project_path",
   "add_custom_tool",
+  "set_custom_tool_icon",
   "remove_custom_tool",
   // Skills
   "get_managed_skills",
   "get_skills_for_preset",
   "get_skill_document",
   "get_source_skill_document",
+  "list_skill_files",
+  "read_skill_file",
   "get_skill_source_diff",
   "delete_managed_skill",
   "delete_managed_skills",
+  "create_skill",
   "install_local",
   "install_git",
   "preview_git_install",
@@ -48,8 +62,31 @@ export const HOST_SCOPED_COMMANDS: ReadonlySet<string> = new Set([
   // Sync
   "sync_skill_to_tool",
   "unsync_skill_from_tool",
+  "resolve_edited_copy",
   "get_skill_tool_toggles",
   "set_skill_tool_toggle",
+  // Sync (SID-110): a host's Sync, run over its session
+  "sync_access_key",
+  "sync_access_setup",
+  "sync_access_check",
+  "sync_join_preview",
+  "sync_join",
+  "sync_undo_join",
+  "sync_leave",
+  "sync_pre_join_copies",
+  "sync_delete_pre_join_copy",
+  "sync_agent_log",
+  "sync_status",
+  "sync_now",
+  "sync_history",
+  "sync_conflicts",
+  "sync_review",
+  "sync_resolve",
+  "sync_resolve_preset",
+  "sync_resolve_resource",
+  "sync_restore",
+  "sync_pause",
+  "sync_resume",
   // Scan
   "scan_local_skills",
   "import_existing_skill",
@@ -61,6 +98,8 @@ export const HOST_SCOPED_COMMANDS: ReadonlySet<string> = new Set([
   "update_global_local_skill_from_center",
   "delete_global_local_skill",
   // Projects
+  "project_git_request",
+  "skill_pr_request",
   "get_projects",
   "add_project",
   "add_linked_workspace",
@@ -81,6 +120,8 @@ export const HOST_SCOPED_COMMANDS: ReadonlySet<string> = new Set([
   "apply_project_agent_change",
   "set_project_skill_agents",
   "clear_project_skill_agents",
+  "preview_project_retired_links",
+  "apply_project_retired_links",
   "set_project_deploy_mode",
   "preview_project_convert_to_copy",
   "apply_project_convert_to_copy",
@@ -94,6 +135,7 @@ export const HOST_SCOPED_COMMANDS: ReadonlySet<string> = new Set([
   "delete_preset",
   "switch_preset",
   "apply_preset_to_default",
+  "preview_preset_switch",
   "apply_preset_to_coding_agents",
   "add_skill_to_preset",
   "remove_skill_from_preset",
@@ -105,6 +147,7 @@ export const HOST_SCOPED_COMMANDS: ReadonlySet<string> = new Set([
   "set_settings",
   "get_central_repo_path",
   "get_central_repo_path_override",
+  "get_central_repo_pending_path",
   "get_central_repo_warnings",
   "set_central_repo_path",
 ]);
@@ -120,8 +163,8 @@ export const LOCAL_ONLY_SETTING_KEYS: readonly string[] = [
   "text_size",
   "close_action",
   "show_tray_icon",
-  "merge_engine",
 ];
+
 export const LOCAL_ONLY_SETTING_PREFIXES: readonly string[] = ["backup_", "git_backup_", "github_"];
 
 /** How this app lays out the library. They stay with the app, like the theme. */
@@ -134,6 +177,7 @@ export const HOST_SCOPED_SETTING_KEYS: ReadonlySet<string> = new Set([
   "auto_update_check_interval",
   "auto_update_apply",
   "auto_update_last_run_at",
+  "preset_switch_previewed",
   "update_check_ttl_minutes",
   "disabled_tools",
   "tool_order",
@@ -143,8 +187,12 @@ export const HOST_SCOPED_SETTING_KEYS: ReadonlySet<string> = new Set([
   "proxy_url",
   "agent_control_setup_prompt",
 ]);
+
 /** Per-project settings; projects live on the host. */
-export const HOST_SCOPED_SETTING_PREFIXES: readonly string[] = ["project_last_used_export_agents:"];
+export const HOST_SCOPED_SETTING_PREFIXES: readonly string[] = [
+  "project_last_used_export_agents:",
+  "project_skill_workflow:",
+];
 
 export function isHostScopedSetting(key: string): boolean {
   return (
@@ -154,11 +202,14 @@ export function isHostScopedSetting(key: string): boolean {
 }
 
 /** Whether `command` with these `args` runs on the active host. */
-export function isHostScoped(command: string, args?: unknown): boolean {
+export function isHostScoped(command: string, args?: InvokeArgs): boolean {
   if (!HOST_SCOPED_COMMANDS.has(command)) return false;
+
   if (command === "get_settings" || command === "set_settings") {
-    const key = (args as { key?: unknown } | undefined)?.key;
-    return typeof key === "string" && isHostScopedSetting(key);
+    const key = args && "key" in args ? args.key : undefined;
+
+    return isString(key) && isHostScopedSetting(key);
   }
+
   return true;
 }

@@ -14,6 +14,30 @@ use crate::reports::{
 };
 use crate::skills::list::{resolve_skill, resolve_skill_references};
 
+pub(crate) fn existing_deployments(
+    store: &SkillStore,
+    existing_targets: &[app_lib::core::skill_store::SkillTargetRecord],
+    deploy: bool,
+) -> anyhow::Result<std::collections::HashSet<(String, String)>> {
+    // A deployed pair still changes when its recorded mode is not what the
+    // `sync_mode` setting asks for now: the deployment rewrites it (a link
+    // becomes a copy), so it has to be counted and audited (#654).
+    let configured_mode = store.get_setting("sync_mode")?;
+    let existing: std::collections::HashSet<(String, String)> = existing_targets
+        .iter()
+        .filter(|target| {
+            !deploy
+                || (target.status == "ok"
+                    && scenario_service::recorded_mode_satisfies(
+                        &target.mode,
+                        sync_engine::sync_mode_for_tool(&target.tool, configured_mode.as_deref()),
+                    ))
+        })
+        .map(|target| (target.skill_id.clone(), target.tool.clone()))
+        .collect();
+    Ok(existing)
+}
+
 pub(crate) fn run_skill_deployment(
     store: &SkillStore,
     references: &[String],
@@ -36,11 +60,7 @@ pub(crate) fn run_skill_deployment(
         select_agent_keys_for_removal(store, requested_agents, &skill_ids, &existing_targets)?
     };
     let pair_count = skills.len() * agent_keys.len();
-    let existing: std::collections::HashSet<(String, String)> = existing_targets
-        .iter()
-        .filter(|target| !deploy || target.status == "ok")
-        .map(|target| (target.skill_id.clone(), target.tool.clone()))
-        .collect();
+    let existing = existing_deployments(store, &existing_targets, deploy)?;
     let changed: std::collections::HashSet<(String, String)> = skills
         .iter()
         .flat_map(|skill| {
@@ -60,7 +80,10 @@ pub(crate) fn run_skill_deployment(
     let changed_pairs = changed.len();
 
     let mut preserved: Vec<String> = Vec::new();
-    if !dry_run {
+    if dry_run && deploy {
+        scenario_service::preflight_add_skills_to_tools(store, &skill_ids, &agent_keys)
+            .map_err(map_app_err)?;
+    } else if !dry_run {
         scenario_service::apply_skills_to_tools(
             store,
             &skill_ids,
@@ -288,6 +311,13 @@ pub(crate) fn run_sync(
     };
 
     if dry_run {
+        let desired = scenario_service::collect_scenario_sync_targets(store, &preset.id)
+            .map_err(map_app_err)?;
+        let desired: Vec<_> = desired
+            .into_iter()
+            .filter(|target| tool_key.is_none_or(|tool| target.tool == tool))
+            .collect();
+        scenario_service::preflight_scenario_sync_targets(store, &desired).map_err(map_app_err)?;
         return Ok(SyncReport {
             ok: true,
             preset_id: preset.id,
@@ -342,6 +372,158 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
+    /// One library skill `demo` and one custom agent `test_agent` deploying to
+    /// `<tmp>/agent-skills`, with `sync_mode` set to `mode`.
+    #[cfg(unix)]
+    fn sync_mode_fixture(tmp: &Path, mode: &str) -> (SkillStore, std::path::PathBuf) {
+        let store = SkillStore::new(&tmp.join("skills.db")).unwrap();
+        let source = tmp.join("central/demo");
+        let target_root = tmp.join("agent-skills");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target_root).unwrap();
+        fs::write(
+            source.join("SKILL.md"),
+            "---\nname: demo\ndescription: test skill\n---\n",
+        )
+        .unwrap();
+        tool_service::set_custom_tools(
+            &store,
+            &[CustomToolDef {
+                key: "test_agent".to_string(),
+                display_name: "Test Agent".to_string(),
+                skills_dir: target_root.to_string_lossy().to_string(),
+                project_relative_skills_dir: None,
+                category: ToolCategory::Coding,
+                icon: None,
+            }],
+        )
+        .unwrap();
+        store.set_setting("sync_mode", mode).unwrap();
+        store
+            .insert_skill(&SkillRecord {
+                id: "skill-demo".to_string(),
+                name: "demo".to_string(),
+                description: Some("test skill".to_string()),
+                source_type: "local".to_string(),
+                source_ref: Some(source.to_string_lossy().to_string()),
+                source_ref_resolved: None,
+                source_subpath: None,
+                source_branch: None,
+                source_revision: None,
+                remote_revision: None,
+                central_path: source.to_string_lossy().to_string(),
+                content_hash: None,
+                enabled: true,
+                created_at: 1,
+                updated_at: 1,
+                status: "ok".to_string(),
+                update_status: "local_only".to_string(),
+                last_checked_at: None,
+                last_check_error: None,
+            })
+            .unwrap();
+        (store, target_root)
+    }
+
+    #[cfg(unix)]
+    fn recorded_mode(store: &SkillStore) -> String {
+        let targets = store.get_all_targets().unwrap();
+        assert_eq!(targets.len(), 1);
+        targets[0].mode.clone()
+    }
+
+    /// #654: a link deployed in Symlink mode is rewritten as a copy by the next
+    /// deploy after the setting changed to Copy, so the report counts it and
+    /// the audit log records it, dry run included.
+    #[cfg(unix)]
+    #[test]
+    fn deploy_counts_a_link_it_converts_after_switching_to_copy() {
+        let tmp = tempdir().unwrap();
+        let (store, target_root) = sync_mode_fixture(tmp.path(), "symlink");
+        let deploy = |dry_run: bool| {
+            run_skill_deployment(
+                &store,
+                &["demo".to_string()],
+                &["test_agent".to_string()],
+                true,
+                dry_run,
+            )
+            .unwrap()
+        };
+        let target = target_root.join("demo");
+
+        assert_eq!(deploy(false).changed_pairs, 1);
+        assert!(fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(recorded_mode(&store), "symlink");
+        assert_eq!(deploy(false).changed_pairs, 0, "same mode: nothing to do");
+
+        store.set_setting("sync_mode", "copy").unwrap();
+        assert_eq!(deploy(true).changed_pairs, 1, "dry run sees the conversion");
+        assert!(fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        let audit_before = store.list_audit(None).unwrap().len();
+        assert_eq!(deploy(false).changed_pairs, 1);
+        assert!(fs::symlink_metadata(&target).unwrap().is_dir());
+        assert_eq!(recorded_mode(&store), "copy");
+        assert_eq!(store.list_audit(None).unwrap().len(), audit_before + 1);
+
+        assert_eq!(
+            deploy(false).changed_pairs,
+            0,
+            "converted: nothing left to do"
+        );
+    }
+
+    /// #654: changing the setting converts the links deployed in the old mode
+    /// without another deploy, and leaves a recorded copy alone when switching
+    /// back to Symlink (a copy still serves Symlink mode, #153).
+    #[cfg(unix)]
+    #[test]
+    fn switching_sync_mode_converts_existing_links() {
+        let tmp = tempdir().unwrap();
+        let (store, target_root) = sync_mode_fixture(tmp.path(), "symlink");
+        run_skill_deployment(
+            &store,
+            &["demo".to_string()],
+            &["test_agent".to_string()],
+            true,
+            false,
+        )
+        .unwrap();
+        let target = target_root.join("demo");
+        assert_eq!(
+            scenario_service::resync_targets_to_sync_mode(&store).unwrap(),
+            0,
+            "nothing is off the current mode"
+        );
+        assert!(fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        store.set_setting("sync_mode", "copy").unwrap();
+        assert_eq!(
+            scenario_service::resync_targets_to_sync_mode(&store).unwrap(),
+            1
+        );
+        assert!(fs::symlink_metadata(&target).unwrap().is_dir());
+        assert!(target.join("SKILL.md").is_file());
+        assert_eq!(recorded_mode(&store), "copy");
+
+        store.set_setting("sync_mode", "symlink").unwrap();
+        assert_eq!(
+            scenario_service::resync_targets_to_sync_mode(&store).unwrap(),
+            0
+        );
+        assert!(fs::symlink_metadata(&target).unwrap().is_dir());
+    }
+
     #[test]
     fn skill_and_preset_deployment_round_trip() {
         let tmp = tempdir().unwrap();
@@ -358,6 +540,7 @@ mod tests {
         fs::write(source.join("payload.txt"), "managed").unwrap();
 
         let test_agent = CustomToolDef {
+            icon: None,
             key: "test_agent".to_string(),
             display_name: "Test Agent".to_string(),
             skills_dir: target_root.to_string_lossy().to_string(),
@@ -542,5 +725,121 @@ mod tests {
         assert_eq!(audit.len(), audit_count + 1);
         assert_eq!(audit[0].action, "deploy");
         assert_eq!(audit[0].skill_id.as_deref(), Some("skill-demo"));
+    }
+
+    #[test]
+    fn deployment_dry_runs_refuse_a_foreign_target_without_changes() {
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("skills.db")).unwrap();
+        let source = tmp.path().join("central/demo");
+        let target_root = tmp.path().join("agent-skills");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target_root).unwrap();
+        fs::write(source.join("SKILL.md"), "# Demo\n").unwrap();
+        tool_service::set_custom_tools(
+            &store,
+            &[CustomToolDef {
+                icon: None,
+                key: "test_agent".to_string(),
+                display_name: "Test Agent".to_string(),
+                skills_dir: target_root.to_string_lossy().to_string(),
+                project_relative_skills_dir: None,
+                category: ToolCategory::Coding,
+            }],
+        )
+        .unwrap();
+        store
+            .insert_skill(&SkillRecord {
+                id: "skill-demo".to_string(),
+                name: "demo".to_string(),
+                description: None,
+                source_type: "local".to_string(),
+                source_ref: Some(source.to_string_lossy().to_string()),
+                source_ref_resolved: None,
+                source_subpath: None,
+                source_branch: None,
+                source_revision: None,
+                remote_revision: None,
+                central_path: source.to_string_lossy().to_string(),
+                content_hash: None,
+                enabled: true,
+                created_at: 1,
+                updated_at: 1,
+                status: "ok".to_string(),
+                update_status: "local_only".to_string(),
+                last_checked_at: None,
+                last_check_error: None,
+            })
+            .unwrap();
+        store
+            .insert_scenario(&ScenarioRecord {
+                id: "preset-demo".to_string(),
+                name: "Demo".to_string(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        store
+            .add_skill_to_scenario("preset-demo", "skill-demo")
+            .unwrap();
+
+        let target = target_root.join("demo");
+        let foreign = tmp.path().join("foreign");
+        fs::create_dir_all(&foreign).unwrap();
+        fs::write(foreign.join("mine.txt"), "keep").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&foreign, &target).unwrap();
+        #[cfg(not(unix))]
+        {
+            fs::create_dir_all(&target).unwrap();
+            fs::write(target.join("mine.txt"), "keep").unwrap();
+        }
+
+        let skill_err = run_skill_deployment(
+            &store,
+            &["demo".to_string()],
+            &["test_agent".to_string()],
+            true,
+            true,
+        )
+        .unwrap_err();
+        let preset_err =
+            run_preset_deployment(&store, "Demo", &["test_agent".to_string()], true, true)
+                .unwrap_err();
+        let sync_err = run_sync(&store, Some("Demo"), Some("test_agent"), true).unwrap_err();
+        assert_eq!(store.get_active_scenario_id().unwrap(), None);
+        assert!(store.get_all_targets().unwrap().is_empty());
+        let real_skill_err = run_skill_deployment(
+            &store,
+            &["demo".to_string()],
+            &["test_agent".to_string()],
+            true,
+            false,
+        )
+        .unwrap_err();
+        let real_preset_err =
+            run_preset_deployment(&store, "Demo", &["test_agent".to_string()], true, false)
+                .unwrap_err();
+        let real_sync_err = run_sync(&store, Some("Demo"), Some("test_agent"), false).unwrap_err();
+        for error in [
+            skill_err,
+            preset_err,
+            sync_err,
+            real_skill_err,
+            real_preset_err,
+            real_sync_err,
+        ] {
+            let envelope = crate::output::error_envelope(&error);
+            assert_eq!(envelope["code"], "TARGET_CONFLICT");
+            assert_eq!(
+                envelope["details"]["conflicts"][0]["path"],
+                target.to_string_lossy().as_ref()
+            );
+        }
+        assert_eq!(fs::read_to_string(target.join("mine.txt")).unwrap(), "keep");
+        assert!(store.get_all_targets().unwrap().is_empty());
     }
 }

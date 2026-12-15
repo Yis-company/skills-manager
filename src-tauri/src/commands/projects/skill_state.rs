@@ -36,6 +36,9 @@ pub fn toggle_project_skill_core(
     agent: String,
     enabled: bool,
 ) -> Result<(), AppError> {
+    let target =
+        super::center_sync::project_update_target(ctx, &project_id, &skill_relative_path, &agent)?;
+    let _guard = crate::core::project_update_lock::ProjectUpdateLock::acquire(&target)?;
     let store = ctx.store.clone();
     ensure_safe_skill_relative_path(&skill_relative_path)?;
 
@@ -101,6 +104,9 @@ pub fn delete_project_skill_core(
     agent: String,
     whole_skill: Option<bool>,
 ) -> Result<(), AppError> {
+    let target =
+        super::center_sync::project_update_target(ctx, &project_id, &skill_relative_path, &agent)?;
+    let _guard = crate::core::project_update_lock::ProjectUpdateLock::acquire(&target)?;
     let store = ctx.store.clone();
     ensure_safe_skill_relative_path(&skill_relative_path)?;
 
@@ -167,7 +173,7 @@ fn delete_skill_copy(
 }
 
 /// A hand-picked agent set outlives none of the skill's copies.
-fn clear_override_without_copies(
+pub(super) fn clear_override_without_copies(
     store: &SkillStore,
     record: &ProjectRecord,
     relative_path: &str,
@@ -269,6 +275,12 @@ mod tests {
 
         let library_md = tmp.path().join("library/x/SKILL.md");
         fs::write(&library_md, "---\nname: x\n---\nnew\n").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&library_md)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3))
+            .unwrap();
         update_vendored_x(&store, &record).unwrap();
 
         let vendored = project.join(".agents/skills/x");

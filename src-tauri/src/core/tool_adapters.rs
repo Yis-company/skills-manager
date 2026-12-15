@@ -46,8 +46,11 @@ pub struct ToolAdapter {
     pub category: ToolCategory,
 }
 
-/// Serializable custom tool definition stored in settings.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A custom agent, shared by every host in Sync (SID-105). `skills_dir` is
+/// relative to home, or empty when the folder is outside home and each host
+/// sets its own path (`custom_tool_paths`). Older definitions hold an
+/// absolute path until the startup migration splits it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CustomToolDef {
     pub key: String,
     pub display_name: String,
@@ -56,6 +59,10 @@ pub struct CustomToolDef {
     pub project_relative_skills_dir: Option<String>,
     #[serde(default)]
     pub category: ToolCategory,
+    /// Key into the bundled agent icon set (see `src/lib/agentIcons.ts`),
+    /// e.g. "cursor". `None` falls back to the generic globe icon.
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 impl ToolAdapter {
@@ -128,9 +135,17 @@ impl ToolAdapter {
     }
 
     pub fn is_installed(&self) -> bool {
-        // Product decision: when users explicitly provide a skills path (override/custom),
+        // A custom agent's definition comes from Sync (SID-105): it is here
+        // only when its skills folder's parent exists on this host.
+        if self.is_custom {
+            return self
+                .skills_dir()
+                .parent()
+                .is_some_and(|parent| !parent.as_os_str().is_empty() && parent.exists());
+        }
+        // Product decision: when users explicitly provide a skills path (override),
         // we treat the tool as available so sync can proceed without probing vendor install state.
-        if self.is_custom || self.override_skills_dir.is_some() {
+        if self.override_skills_dir.is_some() {
             return true;
         }
         Self::candidate_paths(&self.relative_detect_dir)
@@ -144,14 +159,21 @@ impl ToolAdapter {
     }
 }
 
+/// Built-in agents. An agent that reads the shared `.agents/skills` folder by
+/// default in a scope (no setting, flag, trust prompt or env var) deploys
+/// there in that scope: `~/.agents/skills` globally, `<repo>/.agents/skills`
+/// in a project. Every such agent sees one deployment, so none needs its own
+/// link, at the cost of toggling a skill for all of them at once. Its native
+/// folder stays in `additional_scan_dirs`, so skills installed there still
+/// show. Checked against each agent's docs or source on 2026-09-30.
 pub fn default_tool_adapters() -> Vec<ToolAdapter> {
     vec![
         ToolAdapter {
             key: "cursor".into(),
             display_name: "Cursor".into(),
-            relative_skills_dir: ".cursor/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".cursor".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".cursor/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -171,39 +193,32 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             project_relative_skills_dir: None,
         },
         ToolAdapter {
-            // oh-my-pi (omp) reads native skills from asymmetric paths: the
-            // user-level scan is `~/.omp/agent/skills` (the active profile's
-            // agent dir), while the project-level scan walks up for
-            // `<repo>/.omp/skills` (no `agent` segment). See the `native`
-            // provider in oh-my-pi `discovery/builtin.ts`.
+            // oh-my-pi (omp) reads native skills from `~/.omp/agent/skills`
+            // and `<repo>/.omp/skills`, and its `agents` provider, on by
+            // default, reads `.agents/skills` in both scopes. See
+            // `discovery/builtin.ts` and `docs/skills.md` in oh-my-pi.
             key: "omp_agent".into(),
             display_name: "OMP Agent".into(),
-            relative_skills_dir: ".omp/agent/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".omp/agent".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".omp/agent/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
             recursive_scan: false,
-            project_relative_skills_dir: Some(".omp/skills".into()),
+            project_relative_skills_dir: None,
         },
         ToolAdapter {
-            // Codex CLI reads user-level skills from `~/.codex/skills/` and
-            // project-level skills from `<repo>/.codex/skills/`. The shared
-            // `~/.agents/skills` location is kept as a discovery fallback so
-            // skills synced there by other adapters (or by older skills-manager
-            // versions that deployed Codex there by mistake) still surface in
-            // the Codex tab.
-            //
-            // Note: `AGENT_SKILLS_PATH` (openai/codex#13074) is a proposed
-            // env var that would let Codex load from `<custom>/.agents/skills`;
-            // until it ships, `.codex/skills` is the only path Codex CLI
-            // actually reads.
+            // Codex reads `~/.agents/skills` and `.agents/skills` from the
+            // working directory up to the repo root
+            // (https://learn.chatgpt.com/docs/build-skills). `~/.codex/skills`
+            // still loads but is marked deprecated in
+            // `codex-rs/ext/skills/src/host_roots.rs`.
             key: "codex".into(),
             display_name: "Codex".into(),
-            relative_skills_dir: ".codex/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".codex".into(),
-            additional_scan_dirs: vec![".agents/skills".into()],
+            additional_scan_dirs: vec![".codex/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -212,37 +227,26 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         },
         ToolAdapter {
             // Grok reads user-level skills from `~/.grok/skills/` and
-            // project-level skills from `<repo>/.grok/skills/`.
+            // `~/.agents/skills/`, and project-level skills from
+            // `<repo>/.grok/skills/`; its docs do not list `<repo>/.agents/skills`.
             // See https://docs.x.ai/build/features/skills-plugins-marketplaces
             key: "grok".into(),
             display_name: "Grok".into(),
-            relative_skills_dir: ".grok/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".grok".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".grok/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
             recursive_scan: false,
-            project_relative_skills_dir: None,
+            project_relative_skills_dir: Some(".grok/skills".into()),
         },
         ToolAdapter {
             key: "opencode".into(),
             display_name: "OpenCode".into(),
-            relative_skills_dir: ".config/opencode/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".config/opencode".into(),
-            additional_scan_dirs: vec![],
-            override_skills_dir: None,
-            category: ToolCategory::Coding,
-            is_custom: false,
-            recursive_scan: false,
-            project_relative_skills_dir: Some(".opencode/skills".into()),
-        },
-        ToolAdapter {
-            key: "antigravity".into(),
-            display_name: "Antigravity".into(),
-            relative_skills_dir: ".gemini/antigravity/skills".into(),
-            relative_detect_dir: ".gemini/antigravity".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".config/opencode/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -250,11 +254,27 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             project_relative_skills_dir: None,
         },
         ToolAdapter {
+            // Antigravity reads project skills from `.agents/skills`. Globally,
+            // `~/.gemini/config/skills` is the only folder its IDE, CLI and 2.0
+            // app all read; `~/.gemini/antigravity/skills` is the IDE's legacy
+            // one. See https://antigravity.google/docs/skills.
+            key: "antigravity".into(),
+            display_name: "Antigravity".into(),
+            relative_skills_dir: ".gemini/config/skills".into(),
+            relative_detect_dir: ".gemini/antigravity".into(),
+            additional_scan_dirs: vec![".gemini/antigravity/skills".into()],
+            override_skills_dir: None,
+            category: ToolCategory::Coding,
+            is_custom: false,
+            recursive_scan: false,
+            project_relative_skills_dir: Some(".agents/skills".into()),
+        },
+        ToolAdapter {
             key: "amp".into(),
             display_name: "Amp".into(),
-            relative_skills_dir: ".config/agents/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".config/agents".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".config/agents/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -264,9 +284,10 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "kilo_code".into(),
             display_name: "Kilo Code".into(),
-            relative_skills_dir: ".kilocode/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".kilocode".into(),
-            additional_scan_dirs: vec![],
+            // Kilo moved its folder from `.kilocode` to `.kilo`.
+            additional_scan_dirs: vec![".kilo/skills".into(), ".kilocode/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -276,9 +297,9 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "roo_code".into(),
             display_name: "Roo Code".into(),
-            relative_skills_dir: ".roo/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".roo".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".roo/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -288,9 +309,9 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "goose".into(),
             display_name: "Goose".into(),
-            relative_skills_dir: ".config/goose/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".config/goose".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".config/goose/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -300,9 +321,9 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "gemini_cli".into(),
             display_name: "Gemini CLI".into(),
-            relative_skills_dir: ".gemini/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".gemini".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".gemini/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -312,10 +333,11 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "github_copilot".into(),
             display_name: "GitHub Copilot".into(),
-            relative_skills_dir: ".copilot/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".copilot".into(),
-            // GitHub Copilot now reads skills from the unified `~/.agents/skills` location too.
-            additional_scan_dirs: vec![".agents/skills".into()],
+            // GitHub Copilot reads `.agents/skills` in both scopes, next to
+            // `~/.copilot/skills` and the project's `.github/skills`.
+            additional_scan_dirs: vec![".copilot/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -325,21 +347,21 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "openclaw".into(),
             display_name: "OpenClaw".into(),
-            relative_skills_dir: ".openclaw/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".openclaw".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".openclaw/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Lobster,
             is_custom: false,
             recursive_scan: false,
-            project_relative_skills_dir: None,
+            project_relative_skills_dir: Some(".openclaw/skills".into()),
         },
         ToolAdapter {
             key: "droid".into(),
             display_name: "Droid".into(),
-            relative_skills_dir: ".factory/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".factory".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".factory/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -349,9 +371,12 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "windsurf".into(),
             display_name: "Windsurf".into(),
-            relative_skills_dir: ".codeium/windsurf/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".codeium/windsurf".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![
+                ".codeium/windsurf/skills".into(),
+                ".config/devin/skills".into(),
+            ],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -385,9 +410,9 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "deepagents".into(),
             display_name: "Deep Agents".into(),
-            relative_skills_dir: ".deepagents/agent/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".deepagents".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".deepagents/agent/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -397,26 +422,26 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "firebender".into(),
             display_name: "Firebender".into(),
-            relative_skills_dir: ".firebender/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".firebender".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".firebender/skills".into()],
+            override_skills_dir: None,
+            category: ToolCategory::Coding,
+            is_custom: false,
+            recursive_scan: false,
+            project_relative_skills_dir: Some(".firebender/skills".into()),
+        },
+        ToolAdapter {
+            key: "kimi".into(),
+            display_name: "Kimi Code CLI".into(),
+            relative_skills_dir: ".agents/skills".into(),
+            relative_detect_dir: ".kimi-code".into(),
+            additional_scan_dirs: vec![".kimi-code/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
             recursive_scan: false,
             project_relative_skills_dir: None,
-        },
-        ToolAdapter {
-            key: "kimi".into(),
-            display_name: "Kimi Code CLI".into(),
-            relative_skills_dir: ".kimi-code/skills".into(),
-            relative_detect_dir: ".kimi-code".into(),
-            additional_scan_dirs: vec![],
-            override_skills_dir: None,
-            category: ToolCategory::Coding,
-            is_custom: false,
-            recursive_scan: false,
-            project_relative_skills_dir: Some(".kimi-code/skills".into()),
         },
         ToolAdapter {
             key: "replit".into(),
@@ -428,7 +453,7 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             category: ToolCategory::Coding,
             is_custom: false,
             recursive_scan: false,
-            project_relative_skills_dir: None,
+            project_relative_skills_dir: Some(".agents/skills".into()),
         },
         ToolAdapter {
             key: "warp".into(),
@@ -445,9 +470,9 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "augment".into(),
             display_name: "Augment".into(),
-            relative_skills_dir: ".augment/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".augment".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".augment/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -481,9 +506,9 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "command_code".into(),
             display_name: "Command Code".into(),
-            relative_skills_dir: ".commandcode/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".commandcode".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".commandcode/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -503,6 +528,8 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             project_relative_skills_dir: None,
         },
         ToolAdapter {
+            // The Cortex Code CLI reads project skills from `.cortex/skills`.
+            // See https://docs.snowflake.com/en/user-guide/cortex-code/extensibility.
             key: "cortex".into(),
             display_name: "Cortex Code".into(),
             relative_skills_dir: ".snowflake/cortex/skills".into(),
@@ -512,14 +539,14 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             category: ToolCategory::Coding,
             is_custom: false,
             recursive_scan: false,
-            project_relative_skills_dir: None,
+            project_relative_skills_dir: Some(".cortex/skills".into()),
         },
         ToolAdapter {
             key: "crush".into(),
             display_name: "Crush".into(),
-            relative_skills_dir: ".config/crush/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".config/crush".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".config/crush/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -541,9 +568,9 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "junie".into(),
             display_name: "Junie".into(),
-            relative_skills_dir: ".junie/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".junie".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".junie/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -577,9 +604,9 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "mcpjam".into(),
             display_name: "MCPJam".into(),
-            relative_skills_dir: ".mcpjam/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".mcpjam".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".mcpjam/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -589,21 +616,22 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "mistral_vibe".into(),
             display_name: "Mistral Vibe".into(),
-            relative_skills_dir: ".vibe/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".vibe".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".vibe/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
             recursive_scan: false,
-            project_relative_skills_dir: None,
+            project_relative_skills_dir: Some(".vibe/skills".into()),
         },
         ToolAdapter {
             key: "mux".into(),
             display_name: "Mux".into(),
-            relative_skills_dir: ".mux/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".mux".into(),
-            additional_scan_dirs: vec![],
+            // Mux is now Xum, which reads `~/.xum/skills`.
+            additional_scan_dirs: vec![".xum/skills".into(), ".mux/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -625,9 +653,9 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "openhands".into(),
             display_name: "OpenHands".into(),
-            relative_skills_dir: ".openhands/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".openhands".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".openhands/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -635,29 +663,26 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             project_relative_skills_dir: None,
         },
         ToolAdapter {
-            // Pi loads user-level skills from `~/.pi/agent/skills/` (note the
-            // `agent` segment) and project-level skills from `<repo>/.pi/skills/`
-            // (no `agent` segment) — the same split as its oh-my-pi fork above.
-            // `~/.agents/skills` is a second user-level root Pi reads, kept here
-            // as a discovery fallback so skills deployed there for Codex/Copilot
-            // still surface in the Pi tab. See pi-coding-agent `docs/skills.md`.
+            // Pi reads `~/.pi/agent/skills` and `~/.agents/skills` for the user,
+            // and `<repo>/.pi/skills` and `<repo>/.agents/skills` for a trusted
+            // project. See pi-coding-agent `docs/skills.md`.
             key: "pi".into(),
             display_name: "Pi".into(),
-            relative_skills_dir: ".pi/agent/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".pi/agent".into(),
-            additional_scan_dirs: vec![".agents/skills".into()],
+            additional_scan_dirs: vec![".pi/agent/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
             recursive_scan: false,
-            project_relative_skills_dir: Some(".pi/skills".into()),
+            project_relative_skills_dir: None,
         },
         ToolAdapter {
             key: "pochi".into(),
             display_name: "Pochi".into(),
-            relative_skills_dir: ".pochi/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".pochi".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".pochi/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -679,9 +704,9 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "qwen_code".into(),
             display_name: "Qwen Code".into(),
-            relative_skills_dir: ".qwen/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".qwen".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".qwen/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -689,6 +714,8 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             project_relative_skills_dir: None,
         },
         ToolAdapter {
+            // TRAE CN keeps user skills in `~/.trae-cn/skills` but reads project
+            // skills from `.trae/skills`, like TRAE. See docs.trae.cn/ide_skills.
             key: "trae_cn".into(),
             display_name: "TRAE CN".into(),
             relative_skills_dir: ".trae-cn/skills".into(),
@@ -698,14 +725,16 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             category: ToolCategory::Coding,
             is_custom: false,
             recursive_scan: false,
-            project_relative_skills_dir: None,
+            // https://docs.trae.cn/solo_skills: project skills are read from
+            // `.trae/skills`; only the global directory is `~/.trae-cn/skills`.
+            project_relative_skills_dir: Some(".trae/skills".into()),
         },
         ToolAdapter {
             key: "zencoder".into(),
             display_name: "Zencoder".into(),
-            relative_skills_dir: ".zencoder/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".zencoder".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".zencoder/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -715,9 +744,9 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             key: "zcode".into(),
             display_name: "ZCode".into(),
-            relative_skills_dir: ".zcode/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".zcode".into(),
-            additional_scan_dirs: vec![],
+            additional_scan_dirs: vec![".zcode/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -785,12 +814,18 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             project_relative_skills_dir: None,
         },
         ToolAdapter {
-            // WorkBuddy's user skill directory is `~/.workbuddy/skills/` — that
-            // is where its own skill import unpacks to and what it scans as
-            // `source='user'`. `~/.workbuddy/skills-marketplace/` is a different
-            // thing: a vendor cache that `BuiltinSkillMarketplaceUpdater` wipes
-            // and re-extracts wholesale on every marketplace version bump, so
-            // anything deployed under it is destroyed on the next update.
+            // WorkBuddy ships two editions with separate data directories, and
+            // the directory name *is* the edition: the app reports `overseas`
+            // when its config directory contains `workbuddy-ai` and `cn`
+            // otherwise. This adapter is the domestic edition, whose user
+            // skills live under `~/.workbuddy/` — still the path its
+            // Chinese-language documentation describes. The overseas edition
+            // is `workbuddy_overseas` below.
+            //
+            // `skills-marketplace/` is a different thing: a vendor cache that
+            // `BuiltinSkillMarketplaceUpdater` wipes and re-extracts wholesale
+            // on every marketplace version bump, so anything deployed under it
+            // is destroyed on the next update.
             key: "workbuddy".into(),
             display_name: "WorkBuddy".into(),
             relative_skills_dir: ".workbuddy/skills".into(),
@@ -803,25 +838,41 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             project_relative_skills_dir: None,
         },
         ToolAdapter {
+            // The overseas edition keeps its data directory in
+            // `~/.workbuddy-ai/` and reads user skills from `skills/` beneath
+            // it. Deploying to the domestic path instead fails silently: the
+            // app reports nothing and the skill never loads (#587).
+            //
+            // `~/.workbuddy/` also exists on these machines — the app keeps
+            // writing its device id and logs there — so the domestic adapter
+            // above still reports as detected. The path shown for each agent is
+            // what tells the two apart.
+            key: "workbuddy_overseas".into(),
+            display_name: "WorkBuddy AI".into(),
+            relative_skills_dir: ".workbuddy-ai/skills".into(),
+            relative_detect_dir: ".workbuddy-ai".into(),
+            additional_scan_dirs: vec![],
+            override_skills_dir: None,
+            category: ToolCategory::Lobster,
+            is_custom: false,
+            recursive_scan: false,
+            project_relative_skills_dir: None,
+        },
+        ToolAdapter {
             // DeepSeek Harness resolves its home as `$DSH_HOME` or `~/.dsh`
             // (`packages/util/home-paths/src/index.ts`) and scans `skills`
-            // beneath it, so the deploy target is `~/.dsh/skills`.
+            // beneath it.
             //
             // It also reads the shared `~/.agents/skills` root (`$DSH_AGENTS_HOME`
-            // or `~/.agents`) — discovery only, like Codex and Copilot, so a
-            // deployment lands in its own directory and cannot be mistaken for
-            // another agent's.
-            //
-            // Project roots are `<project>/.dsh/skills` and
-            // `<project>/.agents/skills`; the former is the higher-ranked of the
-            // two and matches the global path, so no project override is needed.
+            // or `~/.agents`), and `<project>/.agents/skills` next to
+            // `<project>/.dsh/skills`, so it deploys to the shared folder.
             // Verified against `packages/skill/skill-filesystem/src/index.ts`
             // rather than the README alone.
             key: "deepseek_harness".into(),
             display_name: "DeepSeek Harness".into(),
-            relative_skills_dir: ".dsh/skills".into(),
+            relative_skills_dir: ".agents/skills".into(),
             relative_detect_dir: ".dsh".into(),
-            additional_scan_dirs: vec![".agents/skills".into()],
+            additional_scan_dirs: vec![".dsh/skills".into()],
             override_skills_dir: None,
             category: ToolCategory::Coding,
             is_custom: false,
@@ -846,9 +897,9 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             // GitLab-shaped special case into `candidate_paths`.
             //
             // Duo also reads the shared `~/.agents/skills` root -- the location
-            // `glab skills install --global` writes to. Discovery only, like
-            // Codex and Copilot, so a deployment lands in Duo's own directory
-            // and cannot be mistaken for another agent's. This one *is* right
+            // `glab skills install --global` writes to. Its docs put that behind
+            // `--enable-global-skills`, so it is discovery only and a deployment
+            // lands in Duo's own directory. This one *is* right
             // on all three platforms: the shared root is `%USERPROFILE%\.agents\skills`
             // on Windows, which is what resolving from the home dir already gives.
             //
@@ -869,6 +920,56 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             is_custom: false,
             recursive_scan: false,
             project_relative_skills_dir: Some(".agents/skills".into()),
+        },
+        ToolAdapter {
+            // MiniMax Code is an Electron GUI over a bundled local runtime
+            // (v3.1.4). Its own skill roots are `~/.minimax/skills` at user
+            // level and `<repo>/.minimax/skills` at workspace level — the same
+            // relative path, so no project override is needed.
+            //
+            // One place the two models disagree. The runtime scans
+            // `.minimax/skills` in the directory it opened and in every ancestor
+            // up to the git root; this app writes into each registered project's
+            // own root. They agree when the project root is the repo MiniMax
+            // opens. If the app's project is a *subdirectory* of that repo, the
+            // runtime started at the repo root never walks down into it.
+            //
+            // Two directories next to the native root are deliberately not
+            // scanned. `~/.minimax/.builtin-skills` is re-seeded from the
+            // skills bundled with the app on every start, so anything deployed
+            // there would be managed and then silently overwritten.
+            // `~/.mavis` is the pre-rename data dir; the app keeps it as a
+            // compatibility symlink to `~/.minimax`, so scanning it would list
+            // every skill twice.
+            //
+            // The runtime also reads the shared `~/.agents/skills` root when
+            // `skills.external` is on (the default), and warns when one skill
+            // appears under two roots. It is listed for discovery only, like
+            // `codex`, `github_copilot`, `pi`, `deepseek_harness` and
+            // `gitlab_duo`; deployments still land in `.minimax/skills`. The
+            // two other compatibility roots it reads, `~/.claude/skills` and
+            // `~/.codex/skills`, stay out: those are other agents' private
+            // roots, not a shared one.
+            //
+            // Detection is the data dir, like every other adapter, which means
+            // "the app has been launched once", not "the app is installed".
+            // Windows needs no platform branch: the macOS and Windows builds
+            // share the data-dir code (`os.homedir()/.minimax`, no `%APPDATA%`),
+            // so the Windows root is `%USERPROFILE%\.minimax\skills`.
+            //
+            // Paths verified by reading the bundled runtime's skill-root
+            // resolver in both the macOS and the Windows 3.1.4 builds, not the
+            // documentation.
+            key: "minimax_code".into(),
+            display_name: "MiniMax Code".into(),
+            relative_skills_dir: ".minimax/skills".into(),
+            relative_detect_dir: ".minimax".into(),
+            additional_scan_dirs: vec![".agents/skills".into()],
+            override_skills_dir: None,
+            category: ToolCategory::Coding,
+            is_custom: false,
+            recursive_scan: false,
+            project_relative_skills_dir: None,
         },
     ]
 }
@@ -921,14 +1022,39 @@ fn apply_builtin_path_overrides(
     }
 }
 
-fn custom_tool_adapter(ct: CustomToolDef) -> ToolAdapter {
+/// Where a shared custom agent's skills go on this host: this host's path
+/// for it, else its folder relative to home. Definitions saved before Sync
+/// shared them hold an absolute path.
+fn custom_skills_dir(ct: &CustomToolDef, overrides: &HashMap<String, String>) -> String {
+    if let Some(path) = overrides.get(&ct.key) {
+        return path.clone();
+    }
+    if ct.skills_dir.is_empty() || std::path::Path::new(&ct.skills_dir).is_absolute() {
+        return ct.skills_dir.clone();
+    }
+    ToolAdapter::home()
+        .join(&ct.skills_dir)
+        .to_string_lossy()
+        .to_string()
+}
+
+/// `path` relative to home, when it is inside home (SID-105).
+pub fn home_relative(path: &str) -> Option<String> {
+    let home = dirs::home_dir()?;
+    let relative = std::path::Path::new(path).strip_prefix(home).ok()?;
+    let relative = relative.to_string_lossy().to_string();
+    (!relative.is_empty()).then_some(relative)
+}
+
+fn custom_tool_adapter(ct: CustomToolDef, overrides: &HashMap<String, String>) -> ToolAdapter {
+    let skills_dir = custom_skills_dir(&ct, overrides);
     ToolAdapter {
         key: ct.key,
         display_name: ct.display_name,
         relative_skills_dir: ct.project_relative_skills_dir.unwrap_or_default(),
         relative_detect_dir: String::new(),
         additional_scan_dirs: vec![],
-        override_skills_dir: Some(ct.skills_dir),
+        override_skills_dir: Some(skills_dir),
         category: ct.category,
         is_custom: true,
         recursive_scan: false,
@@ -954,7 +1080,7 @@ pub fn all_tool_adapters(store: &crate::core::skill_store::SkillStore) -> Vec<To
         if adapters.iter().any(|adapter| adapter.key == custom.key) {
             continue;
         }
-        adapters.push(custom_tool_adapter(custom));
+        adapters.push(custom_tool_adapter(custom, &overrides));
     }
 
     adapters
@@ -982,7 +1108,7 @@ pub fn find_adapter_with_store(
     customs
         .into_iter()
         .find(|ct| ct.key == key)
-        .map(custom_tool_adapter)
+        .map(|ct| custom_tool_adapter(ct, &overrides))
 }
 
 /// Returns adapters that are installed and not in the disabled list.
@@ -1012,13 +1138,101 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn antigravity_uses_current_default_skills_path() {
+    fn a_shared_custom_agent_resolves_under_home_and_needs_its_folders_parent() {
+        // SID-105: the definition holds a folder relative to home, or none;
+        // a host's own path wins, and the agent is installed only when the
+        // folder's parent exists.
+        let tmp = tempdir().unwrap();
+        let store = SkillStore::new(&tmp.path().join("test.db")).unwrap();
+        let agent = |key: &str, dir: &str| CustomToolDef {
+            key: key.to_string(),
+            display_name: key.to_string(),
+            skills_dir: dir.to_string(),
+            icon: None,
+            project_relative_skills_dir: None,
+            category: ToolCategory::Coding,
+        };
+        let agents = [agent("shared", ".agent-x/skills"), agent("elsewhere", "")];
+        store
+            .set_setting("custom_tools", &serde_json::to_string(&agents).unwrap())
+            .unwrap();
+        let home = dirs::home_dir().unwrap();
+        let shared = find_adapter_with_store(&store, "shared").unwrap();
+        assert_eq!(shared.skills_dir(), home.join(".agent-x/skills"));
+        let in_home = home.join(".agent-x/skills").to_string_lossy().to_string();
+        assert_eq!(
+            super::home_relative(&in_home).as_deref(),
+            Some(".agent-x/skills")
+        );
+
+        let installed = || {
+            find_adapter_with_store(&store, "elsewhere")
+                .unwrap()
+                .is_installed()
+        };
+        assert!(!installed());
+        let own_path = |dir: std::path::PathBuf| {
+            let paths = serde_json::json!({ "elsewhere": dir.join("skills") });
+            store
+                .set_setting("custom_tool_paths", &paths.to_string())
+                .unwrap();
+        };
+        own_path(tmp.path().join("missing"));
+        assert!(!installed());
+        own_path(tmp.path().to_path_buf());
+        assert!(installed());
+    }
+
+    #[test]
+    fn antigravity_deploys_where_every_variant_reads() {
         let adapter = default_tool_adapters()
             .into_iter()
             .find(|adapter| adapter.key == "antigravity")
             .expect("antigravity adapter should exist");
 
-        assert_eq!(adapter.relative_skills_dir, ".gemini/antigravity/skills");
+        // https://antigravity.google/docs/skills: global skills live in
+        // `~/.gemini/config/skills`, workspace skills in `.agents/skills`.
+        assert_eq!(adapter.relative_skills_dir, ".gemini/config/skills");
+        assert_eq!(adapter.project_relative_skills_dir(), ".agents/skills");
+        assert!(adapter
+            .additional_scan_dirs
+            .contains(&".gemini/antigravity/skills".to_string()));
+        // Detection still keys off the appDataDir Antigravity creates.
+        assert_eq!(adapter.relative_detect_dir, ".gemini/antigravity");
+    }
+
+    #[test]
+    fn trae_cn_uses_expected_default_paths() {
+        let adapter = default_tool_adapters()
+            .into_iter()
+            .find(|adapter| adapter.key == "trae_cn")
+            .expect("trae_cn adapter should exist");
+
+        assert_eq!(adapter.relative_skills_dir, ".trae-cn/skills");
+        assert_eq!(adapter.relative_detect_dir, ".trae-cn");
+        assert_eq!(
+            adapter.project_relative_skills_dir.as_deref(),
+            Some(".trae/skills")
+        );
+        assert_eq!(adapter.project_relative_skills_dir(), ".trae/skills");
+    }
+
+    #[test]
+    fn workbuddy_editions_use_their_own_skill_paths() {
+        let adapters = default_tool_adapters();
+        let domestic = adapters
+            .iter()
+            .find(|adapter| adapter.key == "workbuddy")
+            .expect("workbuddy adapter should exist");
+        let overseas = adapters
+            .iter()
+            .find(|adapter| adapter.key == "workbuddy_overseas")
+            .expect("workbuddy_overseas adapter should exist");
+
+        assert_eq!(domestic.relative_skills_dir, ".workbuddy/skills");
+        assert_eq!(domestic.relative_detect_dir, ".workbuddy");
+        assert_eq!(overseas.relative_skills_dir, ".workbuddy-ai/skills");
+        assert_eq!(overseas.relative_detect_dir, ".workbuddy-ai");
     }
 
     #[test]
@@ -1031,25 +1245,100 @@ mod tests {
         assert!(adapter.additional_scan_dirs.is_empty());
     }
 
+    /// Agents that read `.agents/skills` by default deploy there, and keep
+    /// their native folder for discovery. Sources are cited on each adapter.
     #[test]
-    fn omp_agent_uses_expected_default_paths() {
+    fn shared_folder_readers_deploy_there_and_still_discover_their_own() {
+        let adapters = default_tool_adapters();
+        let adapter = |key: &str| {
+            adapters
+                .iter()
+                .find(|adapter| adapter.key == key)
+                .unwrap_or_else(|| panic!("{key} adapter should exist"))
+        };
+        let shared = ".agents/skills";
+
+        // Both scopes.
+        for (key, native) in [
+            ("codex", ".codex/skills"),
+            ("cursor", ".cursor/skills"),
+            ("omp_agent", ".omp/agent/skills"),
+            ("opencode", ".config/opencode/skills"),
+            ("gemini_cli", ".gemini/skills"),
+            ("github_copilot", ".copilot/skills"),
+            ("pi", ".pi/agent/skills"),
+            ("zcode", ".zcode/skills"),
+            ("deepseek_harness", ".dsh/skills"),
+        ] {
+            let adapter = adapter(key);
+            assert_eq!(adapter.relative_skills_dir, shared, "{key} global");
+            assert_eq!(
+                adapter.project_relative_skills_dir(),
+                shared,
+                "{key} project"
+            );
+            assert!(
+                adapter.additional_scan_dirs.iter().any(|dir| dir == native),
+                "{key} should still discover {native}"
+            );
+            assert!(!adapter.additional_scan_dirs.iter().any(|dir| dir == shared));
+        }
+
+        // Global only: project reading is undocumented or not the repository.
+        let grok = adapter("grok");
+        assert_eq!(grok.relative_skills_dir, shared);
+        assert_eq!(grok.project_relative_skills_dir(), ".grok/skills");
+
+        // Project folders that differ from the global one.
+        assert_eq!(
+            adapter("trae_cn").project_relative_skills_dir(),
+            ".trae/skills"
+        );
+        assert_eq!(
+            adapter("cortex").project_relative_skills_dir(),
+            ".cortex/skills"
+        );
+
+        // Agents that do not read it, or only behind a setting, keep their own.
+        for (key, native) in [
+            ("claude_code", ".claude/skills"),
+            ("trae", ".trae/skills"),
+            ("hermes", ".hermes/skills"),
+        ] {
+            let adapter = adapter(key);
+            assert_eq!(adapter.relative_skills_dir, native, "{key} global");
+            assert_eq!(
+                adapter.project_relative_skills_dir(),
+                native,
+                "{key} project"
+            );
+        }
+    }
+
+    #[test]
+    fn minimax_code_deploys_to_its_data_dir_and_discovers_the_shared_root() {
         let adapter = default_tool_adapters()
             .into_iter()
-            .find(|adapter| adapter.key == "omp_agent")
-            .expect("omp_agent adapter should exist");
+            .find(|adapter| adapter.key == "minimax_code")
+            .expect("minimax_code adapter should exist");
 
-        assert_eq!(adapter.display_name, "OMP Agent");
-        assert_eq!(adapter.relative_skills_dir, ".omp/agent/skills");
-        assert_eq!(adapter.relative_detect_dir, ".omp/agent");
-        assert!(adapter.additional_scan_dirs.is_empty());
+        assert_eq!(adapter.display_name, "MiniMax Code");
+        assert_eq!(adapter.relative_skills_dir, ".minimax/skills");
+        assert_eq!(adapter.relative_detect_dir, ".minimax");
+        assert!(!adapter.recursive_scan);
+        // MiniMax Code reads `<repo>/.minimax/skills` natively — the same
+        // relative path as its user-level root — so no project override is
+        // needed, and the fallback yields exactly that path. (The adapter's
+        // comment above names the one case where this differs from what the
+        // runtime scans.)
+        assert_eq!(adapter.project_relative_skills_dir, None);
+        assert_eq!(adapter.project_relative_skills_dir(), ".minimax/skills");
+        // Shared root: discovery only, never a deploy target.
+        assert!(adapter
+            .additional_scan_dirs
+            .contains(&".agents/skills".to_string()));
         assert_eq!(adapter.category, ToolCategory::Coding);
         assert!(!adapter.is_custom);
-        assert!(!adapter.recursive_scan);
-        assert_eq!(
-            adapter.project_relative_skills_dir.as_deref(),
-            Some(".omp/skills")
-        );
-        assert_eq!(adapter.project_relative_skills_dir(), ".omp/skills");
     }
 
     #[test]
@@ -1069,6 +1358,7 @@ mod tests {
                     .into_owned(),
                 project_relative_skills_dir: Some(".legacy/skills".to_string()),
                 category: ToolCategory::Lobster,
+                icon: None,
             },
             CustomToolDef {
                 key: "custom_agent".to_string(),
@@ -1076,6 +1366,7 @@ mod tests {
                 skills_dir: custom_skills.to_string_lossy().into_owned(),
                 project_relative_skills_dir: Some(custom_project_path.to_string()),
                 category: ToolCategory::Lobster,
+                icon: None,
             },
         ];
         store
@@ -1096,9 +1387,9 @@ mod tests {
         assert_eq!(adapter.display_name, "OMP Agent");
         assert!(!adapter.is_custom);
         assert_eq!(adapter.category, ToolCategory::Coding);
-        assert_eq!(adapter.relative_skills_dir, ".omp/agent/skills");
+        assert_eq!(adapter.relative_skills_dir, ".agents/skills");
         assert_eq!(adapter.relative_detect_dir, ".omp/agent");
-        assert_eq!(adapter.project_relative_skills_dir(), ".omp/skills");
+        assert_eq!(adapter.project_relative_skills_dir(), ".agents/skills");
 
         let custom_adapter = adapters
             .iter()
@@ -1117,32 +1408,9 @@ mod tests {
         assert_eq!(found.display_name, "OMP Agent");
         assert!(!found.is_custom);
         assert_eq!(found.category, ToolCategory::Coding);
-        assert_eq!(found.relative_skills_dir, ".omp/agent/skills");
+        assert_eq!(found.relative_skills_dir, ".agents/skills");
         assert_eq!(found.relative_detect_dir, ".omp/agent");
-        assert_eq!(found.project_relative_skills_dir(), ".omp/skills");
-    }
-
-    /// Paths verified against the harness source rather than its README:
-    /// `packages/util/home-paths/src/index.ts` for the home, and
-    /// `packages/skill/skill-filesystem/src/index.ts` for the root list.
-    #[test]
-    fn deepseek_harness_deploys_to_its_own_home_and_discovers_the_shared_root() {
-        let adapter = default_tool_adapters()
-            .into_iter()
-            .find(|adapter| adapter.key == "deepseek_harness")
-            .expect("deepseek_harness adapter should exist");
-
-        assert_eq!(adapter.relative_skills_dir, ".dsh/skills");
-        assert_eq!(adapter.relative_detect_dir, ".dsh");
-        // The project root it ranks highest is `<project>/.dsh/skills`, which
-        // matches the global path, so it needs no override.
-        assert_eq!(adapter.project_relative_skills_dir(), ".dsh/skills");
-        // Shared root: discovery only, never a deploy target.
-        assert!(adapter
-            .additional_scan_dirs
-            .contains(&".agents/skills".to_string()));
-        assert!(!adapter.is_custom);
-        assert_eq!(adapter.category, ToolCategory::Coding);
+        assert_eq!(found.project_relative_skills_dir(), ".agents/skills");
     }
 
     /// Paths verified against the `AgentSkillsResolver` in the bundled Duo CLI
@@ -1170,35 +1438,5 @@ mod tests {
         assert_eq!(adapter.category, ToolCategory::Coding);
         assert!(!adapter.is_custom);
         assert!(!adapter.recursive_scan);
-    }
-
-    #[test]
-    fn opencode_uses_distinct_project_and_global_skill_paths() {
-        let adapter = default_tool_adapters()
-            .into_iter()
-            .find(|adapter| adapter.key == "opencode")
-            .expect("opencode adapter should exist");
-
-        // Global path under home: ~/.config/opencode/skills
-        assert_eq!(adapter.relative_skills_dir, ".config/opencode/skills");
-        // Project path under workspace: .opencode/skills
-        assert_eq!(adapter.project_relative_skills_dir(), ".opencode/skills");
-    }
-
-    #[test]
-    fn zcode_uses_expected_default_paths() {
-        let adapter = default_tool_adapters()
-            .into_iter()
-            .find(|adapter| adapter.key == "zcode")
-            .expect("zcode adapter should exist");
-
-        assert_eq!(adapter.display_name, "ZCode");
-        assert_eq!(adapter.relative_skills_dir, ".zcode/skills");
-        assert_eq!(adapter.relative_detect_dir, ".zcode");
-        assert_eq!(adapter.project_relative_skills_dir(), ".zcode/skills");
-        assert_eq!(adapter.category, ToolCategory::Coding);
-        assert!(!adapter.is_custom);
-        assert!(!adapter.recursive_scan);
-        assert!(adapter.additional_scan_dirs.is_empty());
     }
 }
