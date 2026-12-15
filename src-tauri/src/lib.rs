@@ -701,11 +701,7 @@ fn ensure_tray_icon(app: &tauri::AppHandle) -> tauri::Result<()> {
         builder = builder.icon(icon);
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        // Render the original white PNG directly for maximum brightness.
-        builder = builder.icon_as_template(false);
-    }
+    // The tray icon is not a template image: the white PNG renders as-is, which is the builder default.
 
     // On macOS, left-click on tray icon opens the menu by default;
     // on Windows/Linux, left-click restores the window directly.

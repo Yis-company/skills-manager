@@ -179,7 +179,7 @@ pub async fn check_app_update(
         let client = skillssh_api::build_http_client(proxy_url.as_deref(), 15);
 
         let resp: serde_json::Value = client
-            .get(app_release::latest_release_api_url())
+            .get("https://api.github.com/repos/A-and-Brian/skills-manager/releases/latest")
             .send()
             .map_err(|e| AppError::network(format!("Network error: {e}")))?
             .json()
