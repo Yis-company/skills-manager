@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.51.0
+
+### Minor Changes
+
+- [#121](https://github.com/Yis-company/skills-manager/pull/121) [`6caaf08`](https://github.com/Yis-company/skills-manager/commit/6caaf089e94553c2371998ded12556a261675a07) Thanks [@ybtam](https://github.com/ybtam)! - Choose Pull request in a project's Skills tab to add or update library skills in one GitHub PR. Review the changes in an isolated checkout on the project's host and resume interrupted drafts without switching branches in existing worktrees.
+
+- Filter the Library by source, browse a skill’s files, and manage projects from the CLI. Add custom agent icons and MiniMax Code support. Protect edited copies during updates and Sync, restore the desktop window on launch, and show release notes after upgrades.
+
+### Patch Changes
+
+- [#124](https://github.com/Yis-company/skills-manager/pull/124) [`772cdf6`](https://github.com/Yis-company/skills-manager/commit/772cdf644bd4983a2cc221d97a0ab0727866df75) Thanks [@ybtam](https://github.com/ybtam)! - Restore the release notes link fallback in Settings and use the default tray icon rendering on macOS.
+
+- [#125](https://github.com/Yis-company/skills-manager/pull/125) [`5025d94`](https://github.com/Yis-company/skills-manager/commit/5025d948a7ddf185750a908fe5250840f3e0ead7) Thanks [@ybtam](https://github.com/ybtam)! - Update JavaScript and Rust dependencies to their latest stable releases, including the Node 26.15.0 CI pin.
+
 ## 1.50.0
 
 ### Minor Changes
