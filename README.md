@@ -153,6 +153,9 @@ warnings`). Bun, Node, Rust, rustfmt and Clippy must be available when
 pushing. The checks use the working tree; CI also runs the full build, E2E and
 platform-specific Rust tests.
 
+On NixOS, run `git push` in the same development shell you use for Rust checks
+so the hook inherits the linker and Tauri libraries.
+
 The installer refuses to overwrite an existing hook or change a configured
 `core.hooksPath`. If you maintain personal hooks, integrate
 `sh scripts/pre-push.sh` into your pre-push hook and run your existing hook
