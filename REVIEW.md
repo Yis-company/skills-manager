@@ -112,6 +112,10 @@ Each of these has already happened in this repository.
   tests (#444).
 - `tsc --noEmit` checks no file here, because the root tsconfig only holds
   project references. Use `bun run build`.
+- When a merge resolution favors one side, compare each resolved file with
+  both parents. Treat “keep local” as applying only to conflicting lines
+  unless whole files were explicitly requested. Confirm that unrelated edits
+  survived or cite the decision to discard them (Yis-company/skills-manager #124).
 - New features and changed defaults need the maintainer's product sign-off.
   Code that is already written is not, by itself, a reason to merge.
 
