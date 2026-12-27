@@ -321,147 +321,6 @@ pub(super) fn update_vendored_from_center(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    #[cfg(unix)]
-    use super::super::deploy_mode::convert_project_to_copy;
-    #[cfg(unix)]
-    use super::super::test_fixtures::{agent_selection_fixture, update_vendored_x};
-    #[cfg(unix)]
-    use crate::core::error::ErrorKind;
-    #[cfg(unix)]
-    use std::fs;
-    #[cfg(unix)]
-    use std::path::Path;
-    #[cfg(unix)]
-    use tempfile::tempdir;
-
-    #[cfg(unix)]
-    #[test]
-    fn project_operation_updates_the_vendored_copy_and_keeps_agent_links() {
-        use crate::core::{central_repo, host::HostCtx, host_dispatch};
-        let _lock = central_repo::test_base_dir_lock();
-        let tmp = tempdir().unwrap();
-        central_repo::set_test_base_dir_override(Some(tmp.path().join("host")));
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                central_repo::set_test_base_dir_override(None);
-            }
-        }
-        let _reset = Reset;
-        let (store, record) = agent_selection_fixture(tmp.path(), None);
-        convert_project_to_copy(&store, &record).unwrap();
-        let library_md = tmp.path().join("library/x/SKILL.md");
-        fs::write(&library_md, "---\nname: x\n---\nnew\n").unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&library_md)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3))
-            .unwrap();
-        let ctx = HostCtx::headless(std::sync::Arc::new(store));
-        let submitted = host_dispatch::dispatch(&ctx,"operation_request",&serde_json::json!({"request":{"action":"submit_project_update","operation_id":"vendored","host_id":null,"project_id":record.id}})).unwrap();
-        assert_eq!(
-            submitted["items"].as_array().unwrap().len(),
-            1,
-            "aliases do not duplicate the vendored write"
-        );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let snapshot = host_dispatch::dispatch(
-                &ctx,
-                "operation_request",
-                &serde_json::json!({"request":{"action":"read","operation_id":"vendored"}}),
-            )
-            .unwrap();
-            if snapshot["settled"] == true {
-                assert_eq!(snapshot["items"][0]["phase"], "succeeded", "{snapshot}");
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline, "{snapshot}");
-            std::thread::yield_now();
-        }
-        for path in [".agents/skills/x", ".a/skills/x"] {
-            assert_eq!(
-                fs::read_to_string(Path::new(&record.path).join(path).join("SKILL.md")).unwrap(),
-                "---\nname: x\n---\nnew\n"
-            );
-        }
-        assert!(
-            fs::symlink_metadata(Path::new(&record.path).join(".a/skills/x"))
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-    }
-
-    /// Pulling from the library replaces only the vendored copy, and in place,
-    /// so the agent links keep resolving; an edit made in the repo is never
-    /// pulled over.
-    #[cfg(unix)]
-    #[test]
-    fn updating_a_vendored_skill_keeps_its_links_and_refuses_repo_edits() {
-        let tmp = tempdir().unwrap();
-        let (store, record) = agent_selection_fixture(tmp.path(), None);
-        convert_project_to_copy(&store, &record).unwrap();
-        let record = store.get_project_by_id(&record.id).unwrap().unwrap();
-        let project = Path::new(&record.path);
-        let library_md = tmp.path().join("library/x/SKILL.md");
-        let vendored_md = project.join(".agents/skills/x/SKILL.md");
-
-        fs::write(&library_md, "---\nname: x\n---\nnew\n").unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&library_md)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3))
-            .unwrap();
-        update_vendored_x(&store, &record).unwrap();
-
-        assert_eq!(
-            fs::read_to_string(&vendored_md).unwrap(),
-            "---\nname: x\n---\nnew\n"
-        );
-        assert_eq!(
-            fs::read_to_string(project.join(".a/skills/x/SKILL.md")).unwrap(),
-            "---\nname: x\n---\nnew\n"
-        );
-
-        fs::write(&vendored_md, "edited in the repo").unwrap();
-        let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        fs::File::options()
-            .write(true)
-            .open(&library_md)
-            .unwrap()
-            .set_modified(an_hour_ago)
-            .unwrap();
-        let err = update_vendored_x(&store, &record).unwrap_err();
-
-        assert_eq!(err.kind, ErrorKind::InvalidInput);
-        assert_eq!(
-            fs::read_to_string(&vendored_md).unwrap(),
-            "edited in the repo"
-        );
-
-        // Same timestamps are ambiguous: an Update All snapshot can become
-        // diverged between scanning and applying, so it must remain protected.
-        let center_time = fs::metadata(&library_md).unwrap().modified().unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&vendored_md)
-            .unwrap()
-            .set_modified(center_time)
-            .unwrap();
-        let err = update_vendored_x(&store, &record).unwrap_err();
-        assert_eq!(err.kind, ErrorKind::InvalidInput);
-        assert_eq!(
-            fs::read_to_string(&vendored_md).unwrap(),
-            "edited in the repo"
-        );
-    }
-}
-
 /// Captured evidence belongs to the host receipt, never portable Sync metadata.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CapturedProjectUpdate {
@@ -667,4 +526,145 @@ pub(crate) fn verify_captured_project_update(
     };
     Ok(content(&update.source)? == update.source_content
         && content(&actual)? == update.source_content)
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use super::super::deploy_mode::convert_project_to_copy;
+    #[cfg(unix)]
+    use super::super::test_fixtures::{agent_selection_fixture, update_vendored_x};
+    #[cfg(unix)]
+    use crate::core::error::ErrorKind;
+    #[cfg(unix)]
+    use std::fs;
+    #[cfg(unix)]
+    use std::path::Path;
+    #[cfg(unix)]
+    use tempfile::tempdir;
+
+    #[cfg(unix)]
+    #[test]
+    fn project_operation_updates_the_vendored_copy_and_keeps_agent_links() {
+        use crate::core::{central_repo, host::HostCtx, host_dispatch};
+        let _lock = central_repo::test_base_dir_lock();
+        let tmp = tempdir().unwrap();
+        central_repo::set_test_base_dir_override(Some(tmp.path().join("host")));
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                central_repo::set_test_base_dir_override(None);
+            }
+        }
+        let _reset = Reset;
+        let (store, record) = agent_selection_fixture(tmp.path(), None);
+        convert_project_to_copy(&store, &record).unwrap();
+        let library_md = tmp.path().join("library/x/SKILL.md");
+        fs::write(&library_md, "---\nname: x\n---\nnew\n").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&library_md)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3))
+            .unwrap();
+        let ctx = HostCtx::headless(std::sync::Arc::new(store));
+        let submitted = host_dispatch::dispatch(&ctx,"operation_request",&serde_json::json!({"request":{"action":"submit_project_update","operation_id":"vendored","host_id":null,"project_id":record.id}})).unwrap();
+        assert_eq!(
+            submitted["items"].as_array().unwrap().len(),
+            1,
+            "aliases do not duplicate the vendored write"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let snapshot = host_dispatch::dispatch(
+                &ctx,
+                "operation_request",
+                &serde_json::json!({"request":{"action":"read","operation_id":"vendored"}}),
+            )
+            .unwrap();
+            if snapshot["settled"] == true {
+                assert_eq!(snapshot["items"][0]["phase"], "succeeded", "{snapshot}");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{snapshot}");
+            std::thread::yield_now();
+        }
+        for path in [".agents/skills/x", ".a/skills/x"] {
+            assert_eq!(
+                fs::read_to_string(Path::new(&record.path).join(path).join("SKILL.md")).unwrap(),
+                "---\nname: x\n---\nnew\n"
+            );
+        }
+        assert!(
+            fs::symlink_metadata(Path::new(&record.path).join(".a/skills/x"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    /// Pulling from the library replaces only the vendored copy, and in place,
+    /// so the agent links keep resolving; an edit made in the repo is never
+    /// pulled over.
+    #[cfg(unix)]
+    #[test]
+    fn updating_a_vendored_skill_keeps_its_links_and_refuses_repo_edits() {
+        let tmp = tempdir().unwrap();
+        let (store, record) = agent_selection_fixture(tmp.path(), None);
+        convert_project_to_copy(&store, &record).unwrap();
+        let record = store.get_project_by_id(&record.id).unwrap().unwrap();
+        let project = Path::new(&record.path);
+        let library_md = tmp.path().join("library/x/SKILL.md");
+        let vendored_md = project.join(".agents/skills/x/SKILL.md");
+
+        fs::write(&library_md, "---\nname: x\n---\nnew\n").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&library_md)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3))
+            .unwrap();
+        update_vendored_x(&store, &record).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&vendored_md).unwrap(),
+            "---\nname: x\n---\nnew\n"
+        );
+        assert_eq!(
+            fs::read_to_string(project.join(".a/skills/x/SKILL.md")).unwrap(),
+            "---\nname: x\n---\nnew\n"
+        );
+
+        fs::write(&vendored_md, "edited in the repo").unwrap();
+        let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&library_md)
+            .unwrap()
+            .set_modified(an_hour_ago)
+            .unwrap();
+        let err = update_vendored_x(&store, &record).unwrap_err();
+
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert_eq!(
+            fs::read_to_string(&vendored_md).unwrap(),
+            "edited in the repo"
+        );
+
+        // Same timestamps are ambiguous: an Update All snapshot can become
+        // diverged between scanning and applying, so it must remain protected.
+        let center_time = fs::metadata(&library_md).unwrap().modified().unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&vendored_md)
+            .unwrap()
+            .set_modified(center_time)
+            .unwrap();
+        let err = update_vendored_x(&store, &record).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert_eq!(
+            fs::read_to_string(&vendored_md).unwrap(),
+            "edited in the repo"
+        );
+    }
 }
