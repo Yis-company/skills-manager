@@ -26,6 +26,11 @@ numbers are the evidence.
 Pick the depth from what the diff touches, not from who wrote it or how small
 it looks.
 
+Take the file list and diff from git (`git diff <base-sha>...<head-sha>`), not
+from a PR tool. Hosted lists can stop at 30 files and still look complete
+(Yis-company/skills-manager #124: 30 of 718). If you cannot get the full diff,
+name the files you did not read before giving a verdict.
+
 **Deep**: the change can delete, overwrite or move files the user owns, takes
 or skips a lock, runs git against the user's repository or cache, rewrites
 metadata, migrates data, or touches release and CI. In practice, any change to:
