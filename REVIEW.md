@@ -29,7 +29,8 @@ it looks.
 Take the file list and diff from git (`git diff <base-sha>...<head-sha>`), not
 from a PR tool. Hosted lists can stop at 30 files and still look complete
 (Yis-company/skills-manager #124: 30 of 718). If you cannot get the full diff,
-name the files you did not read before giving a verdict.
+name the files you did not read, or say that coverage is incomplete, before
+giving a verdict.
 
 **Deep**: the change can delete, overwrite or move files the user owns, takes
 or skips a lock, runs git against the user's repository or cache, rewrites
@@ -109,6 +110,8 @@ Each of these has already happened in this repository.
   - Every PR needs `Lint, typecheck, test`, `E2E tests`, `Rust check (Linux)`,
     `Rust tests (macOS)` and `Rust tests (Windows)`.
   - Also expect `Changeset present` unless the head branch is `changeset-release/main`.
+    CI for the bot's pushes to that branch starts only after a maintainer selects
+    **Approve workflows to run** on the PR.
   - Name each failed job. For missing, pending, skipped, neutral or cancelled
     results, report “CI unverified” and name the affected jobs. A passing
     summary or third-party check cannot substitute for these results.
