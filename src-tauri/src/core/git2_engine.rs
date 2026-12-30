@@ -71,24 +71,24 @@ fn callbacks_for(url: &str) -> git2::RemoteCallbacks<'static> {
     callbacks
 }
 
-fn proxy_options() -> git2::ProxyOptions<'static> {
+fn proxy_options() -> Result<git2::ProxyOptions<'static>, git2::Error> {
     let mut opts = git2::ProxyOptions::new();
     match proxy_url() {
         Some(url) => {
-            opts.url(&url);
+            opts.url(&url)?;
         }
         None => {
             opts.auto();
         }
     }
-    opts
+    Ok(opts)
 }
 
-fn fetch_options(url: &str) -> git2::FetchOptions<'static> {
+fn fetch_options(url: &str) -> Result<git2::FetchOptions<'static>, git2::Error> {
     let mut opts = git2::FetchOptions::new();
     opts.remote_callbacks(callbacks_for(url));
-    opts.proxy_options(proxy_options());
-    opts
+    opts.proxy_options(proxy_options()?);
+    Ok(opts)
 }
 
 /// Translate a libgit2 error into the marker vocabulary the frontend's git
@@ -133,7 +133,7 @@ pub fn fetch(repo_dir: &Path, branch: Option<&str>, url: &str) -> Result<()> {
     };
     let refs: Vec<&str> = refspecs.iter().map(String::as_str).collect();
     remote
-        .fetch(&refs, Some(&mut fetch_options(url)), None)
+        .fetch(&refs, Some(&mut fetch_options(url)?), None)
         .map_err(|e| normalize_err(e, "fetch"))?;
     log::info!(
         "git2 fetch: done ({})",
@@ -164,7 +164,7 @@ pub fn push_refs(repo_dir: &Path, refspecs: &[String], url: &str) -> Result<()> 
 
     let mut opts = git2::PushOptions::new();
     opts.remote_callbacks(callbacks);
-    opts.proxy_options(proxy_options());
+    opts.proxy_options(proxy_options()?);
 
     remote
         .push(refspecs, Some(&mut opts))
@@ -190,7 +190,7 @@ pub fn ls_remote_refs(url: &str) -> Result<Vec<String>> {
         .connect_auth(
             git2::Direction::Fetch,
             Some(callbacks_for(url)),
-            Some(proxy_options()),
+            Some(proxy_options()?),
         )
         .map_err(|e| normalize_err(e, "ls-remote"))?;
     let names = connection
@@ -205,7 +205,7 @@ pub fn ls_remote_refs(url: &str) -> Result<Vec<String>> {
 /// Full clone (backup needs complete history — no shallow).
 pub fn clone(url: &str, dest: &Path) -> Result<()> {
     let mut builder = git2::build::RepoBuilder::new();
-    builder.fetch_options(fetch_options(url));
+    builder.fetch_options(fetch_options(url)?);
     builder
         .clone(url, dest)
         .map_err(|e| normalize_err(e, "clone"))?;

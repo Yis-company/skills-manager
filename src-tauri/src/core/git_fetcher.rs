@@ -1082,7 +1082,7 @@ fn clone_repo_full(
 
     let mut builder = git2::build::RepoBuilder::new();
     if let Some(branch) = branch {
-        builder.branch(branch);
+        builder.branch(branch)?;
     }
 
     let cancel_clone = cancel.cloned();
@@ -1122,7 +1122,7 @@ fn clone_repo_full(
     fetch_opts.depth(1);
     if let Some(proxy) = proxy_url.filter(|s| !s.is_empty()) {
         let mut proxy_opts = git2::ProxyOptions::new();
-        proxy_opts.url(proxy);
+        proxy_opts.url(proxy)?;
         fetch_opts.proxy_options(proxy_opts);
     }
     builder.fetch_options(fetch_opts);
@@ -1185,10 +1185,10 @@ fn clone_tag_with_git2(
         opts.depth(1);
         if let Some(proxy) = proxy_url.filter(|s| !s.is_empty()) {
             let mut proxy_opts = git2::ProxyOptions::new();
-            proxy_opts.url(proxy);
+            proxy_opts.url(proxy)?;
             opts.proxy_options(proxy_opts);
         }
-        opts
+        Ok::<_, git2::Error>(opts)
     };
 
     let repo = git2::Repository::init(cached_dir)?;
@@ -1197,7 +1197,7 @@ fn clone_tag_with_git2(
         // a cached repo by `git remote get-url origin`.
         let mut remote = repo.remote("origin", url)?;
         let refspec = format!("+refs/tags/{tag}:refs/tags/{tag}");
-        remote.fetch(&[refspec.as_str()], Some(&mut fetch_opts()), None)?;
+        remote.fetch(&[refspec.as_str()], Some(&mut fetch_opts()?), None)?;
     }
     let commit = repo.revparse_single(&format!("refs/tags/{tag}^{{commit}}"))?;
     repo.set_head_detached(commit.id())?;
@@ -1238,7 +1238,7 @@ pub fn resolve_remote_revision(
     let mut remote = repo.remote_anonymous(url)?;
     let mut proxy_opts = git2::ProxyOptions::new();
     if let Some(proxy) = proxy_url.filter(|s| !s.is_empty()) {
-        proxy_opts.url(proxy);
+        proxy_opts.url(proxy)?;
     }
     let mut callbacks = git2::RemoteCallbacks::new();
     git_credentials::install_git2_credentials(&mut callbacks, url);
