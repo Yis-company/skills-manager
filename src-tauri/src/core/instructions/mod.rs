@@ -648,7 +648,7 @@ fn project_worktrees(project: &Path) -> Vec<Worktree> {
         .map(|names| {
             names
                 .iter()
-                .filter_map(|name| name.ok().flatten().map(str::to_owned))
+                .filter_map(|name| name.ok().map(str::to_owned))
                 .collect()
         })
         .unwrap_or_default();
